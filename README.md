@@ -1,5 +1,11 @@
 # WinPod — DroidPod for your Windows PC
 
+[![Download WinPod](https://img.shields.io/badge/Download-WinPod%20v0.1.0-1581e6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/shifatmasud/winpod/releases/latest/download/winpod.zip)
+[![Latest release](https://img.shields.io/github/v/release/shifatmasud/winpod?style=for-the-badge&label=release&color=121315)](https://github.com/shifatmasud/winpod/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-121315?style=for-the-badge)](LICENSE)
+
+https://github.com/user-attachments/assets/0bcb831d-5626-461a-9991-c3bdd7efa5ac
+
 WinPod is a single Windows `.exe` that does for a PC what
 [DroidPod](https://github.com/HyunSeob/droidpod) does for an Android phone:
 it embeds Tailscale (`tsnet`), serves an MCP (Streamable HTTP) server over
