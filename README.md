@@ -155,6 +155,25 @@ The client opens a consent page; approve it there with the 6-digit pairing
 code from the WinPod console. `pc:read` lets the agent look (screenshot,
 windows, status); `pc:control` also lets it click, type, and open apps.
 
+## Local stdio mode (Claude Desktop / registries)
+
+`winpod.exe --stdio` serves MCP over stdin/stdout instead of Tailscale
+Funnel: no pairing code, no OAuth — the client that launches the process
+is trusted with `pc:read` + `pc:control`, so only point a client you trust
+at it. Example client config:
+
+```json
+{
+  "mcpServers": {
+    "winpod": { "command": "C:\\path\\to\\winpod.exe", "args": ["--stdio"] }
+  }
+}
+```
+
+Logs go to stderr; stdout carries only JSON-RPC. The repo `Dockerfile`
+builds a Linux stdio binary for registry introspection (Glama); desktop
+tools report `unsupported` off Windows.
+
 ## Security model
 
 - The MCP endpoint is reachable over Tailscale Funnel, but every request

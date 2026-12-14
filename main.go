@@ -251,6 +251,12 @@ func stateDirFor() string {
 
 func main() {
 	log.SetFlags(log.Ltime)
+	if wantsStdio(os.Args[1:], os.Getenv) {
+		if err := runStdio(); err != nil {
+			log.Fatalf("stdio: %v", err)
+		}
+		return
+	}
 	platformSetConsoleTitle(consoleTitlePrefix + " - keep this window open")
 	// Exclude the console from screen capture before any pairing code is
 	// printed, so a screenshot can never contain it — even with the
