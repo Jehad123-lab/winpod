@@ -20,8 +20,8 @@ and steps to reproduce. You should get a response within a few days.
 - `pc:read` / `pc:control` scopes enforced server-side.
 - Console window excluded from screen capture
   (`WDA_EXCLUDEFROMCAPTURE`) so the pairing code cannot be screenshotted;
-  if exclusion is unavailable, capture/input are refused while the console
-  is visible.
+  if exclusion is unavailable (for example under a ConPTY terminal),
+  capture/input are refused while the console is visible.
 - Locked screens and UAC prompts cannot be driven.
 
 Only the latest release is supported with security fixes.
