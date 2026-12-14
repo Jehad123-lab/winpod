@@ -273,9 +273,11 @@ func main() {
 		hostname = "winpod"
 	}
 	stateDir := stateDirFor()
-	if err := os.MkdirAll(stateDir, 0700); err != nil {
-		log.Fatalf("cannot create state directory %s: %v", stateDir, err)
+	stateLock, err := acquireInstanceLock(stateDir)
+	if err != nil {
+		log.Fatalf("%v", err)
 	}
+	defer stateLock.Close()
 
 	// Checked before anything is brought up: see parseMode.
 	mode, err := parseMode(os.Getenv("TS_MODE"))

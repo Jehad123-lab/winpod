@@ -62,9 +62,11 @@ If Funnel is not enabled for your tailnet, WinPod prints an
 Everything lives in `%APPDATA%\WinPod` (override with `WINPOD_STATE_DIR`):
 the Tailscale node state and `mcp-state.json` (paired clients and hashed
 tokens — no usable secrets are stored). Delete the folder to forget the
-tailnet node and all pairings. `TS_HOSTNAME` changes the node name
-(default `winpod`), `TS_MODE=tailnet` serves only inside your tailnet
-instead of public Funnel, `TS_AUTHKEY` can pre-authorize the node.
+tailnet node and all pairings. Only one networked WinPod instance may use
+a state directory at a time; this keeps revocation and pairing state from
+being overwritten by a stale second process. `TS_HOSTNAME` changes the
+node name (default `winpod`), `TS_MODE=tailnet` serves only inside your
+tailnet instead of public Funnel, `TS_AUTHKEY` can pre-authorize the node.
 
 ## Console commands
 
@@ -171,9 +173,12 @@ at it. Example client config:
 }
 ```
 
-Logs go to stderr; stdout carries only JSON-RPC. The repo `Dockerfile`
-builds a Linux stdio binary for registry introspection (Glama); desktop
-tools report `unsupported` off Windows.
+Logs go to stderr; stdout carries only JSON-RPC. Stdio does not use the
+persistent OAuth state; it keeps its unused bookkeeping in a temporary
+directory, so it can run alongside the networked server without affecting
+pairing or revocation state. The repo `Dockerfile` builds a Linux stdio
+binary for registry introspection (Glama); desktop tools report
+`unsupported` off Windows.
 
 ## Security model
 
