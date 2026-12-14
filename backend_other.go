@@ -15,6 +15,8 @@ var platformOSName = runtime.GOOS
 
 func platformSetConsoleTitle(string) {}
 
+func platformConsoleOwnerWindow() uintptr { return 0 }
+
 // No desktop capture exists on this platform (screenshot is unsupported),
 // so there is nothing to exclude the console from.
 func platformExcludeConsoleFromCapture() bool { return true }

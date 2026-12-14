@@ -74,6 +74,19 @@ func TestBackendRejectsBadArgs(t *testing.T) {
 	}
 }
 
+func TestConsoleCaptureExclusionOnlyTrustsClassicConhost(t *testing.T) {
+	for class, want := range map[string]bool{
+		"ConsoleWindowClass":         true,
+		"PseudoConsoleWindow":        false,
+		"Windows.UI.Core.CoreWindow": false,
+		"":                           false,
+	} {
+		if got := canExcludeConsoleWindowClass(class); got != want {
+			t.Errorf("canExcludeConsoleWindowClass(%q) = %v, want %v", class, got, want)
+		}
+	}
+}
+
 func TestPointInPrimaryScreen(t *testing.T) {
 	for _, c := range []struct {
 		x, y, w, h int
@@ -162,28 +175,35 @@ func TestBackendWaitTimeout(t *testing.T) {
 // unavailable — a visible background console all refuse. A minimized
 // console, or a visible one excluded from capture, is fine.
 func TestDesktopGuard(t *testing.T) {
-	console := windowInfo{Title: "WinPod - keep this window open", Process: "winpod.exe"}
+	console := windowInfo{Title: "WinPod - keep this window open", Process: "winpod.exe", HWND: 41}
 	minimized := console
 	minimized.Minimized = true
+	terminal := windowInfo{Title: "Windows Terminal", Process: "WindowsTerminal.exe", HWND: 42}
+	terminalMinimized := terminal
+	terminalMinimized.Minimized = true
 	browser := windowInfo{Title: "Example - Browser", Process: "browser.exe"}
 	cases := []struct {
-		name     string
-		info     pcInfo
-		windows  []windowInfo
-		excluded bool
-		wantCode string // "" means allowed
+		name          string
+		info          pcInfo
+		windows       []windowInfo
+		excluded      bool
+		consoleWindow uintptr
+		wantCode      string // "" means allowed
 	}{
-		{"locked", pcInfo{Locked: true}, nil, true, "device_locked"},
-		{"console foreground, excluded", pcInfo{Foreground: &console}, nil, true, "protected_ui"},
-		{"console foreground, not excluded", pcInfo{Foreground: &console}, []windowInfo{console}, false, "protected_ui"},
-		{"console visible in background, not excluded", pcInfo{Foreground: &browser}, []windowInfo{browser, console}, false, "protected_ui"},
-		{"console visible in background, excluded", pcInfo{Foreground: &browser}, []windowInfo{browser, console}, true, ""},
-		{"console minimized, not excluded", pcInfo{Foreground: &browser}, []windowInfo{browser, minimized}, false, ""},
-		{"no console window, not excluded", pcInfo{Foreground: &browser}, []windowInfo{browser}, false, ""},
-		{"nothing foreground, excluded", pcInfo{}, nil, true, ""},
+		{"locked", pcInfo{Locked: true}, nil, true, 0, "device_locked"},
+		{"console foreground, excluded", pcInfo{Foreground: &console}, nil, true, 0, "protected_ui"},
+		{"console foreground, not excluded", pcInfo{Foreground: &console}, []windowInfo{console}, false, 0, "protected_ui"},
+		{"console visible in background, not excluded", pcInfo{Foreground: &browser}, []windowInfo{browser, console}, false, 0, "protected_ui"},
+		{"console visible in background, excluded", pcInfo{Foreground: &browser}, []windowInfo{browser, console}, true, 0, ""},
+		{"console minimized, not excluded", pcInfo{Foreground: &browser}, []windowInfo{browser, minimized}, false, 0, ""},
+		{"terminal foreground by hwnd, excluded", pcInfo{Foreground: &terminal}, nil, true, 42, "protected_ui"},
+		{"terminal visible by hwnd, not excluded", pcInfo{Foreground: &browser}, []windowInfo{browser, terminal}, false, 42, "protected_ui"},
+		{"terminal minimized by hwnd, not excluded", pcInfo{Foreground: &browser}, []windowInfo{browser, terminalMinimized}, false, 42, ""},
+		{"no console window, not excluded", pcInfo{Foreground: &browser}, []windowInfo{browser}, false, 0, ""},
+		{"nothing foreground, excluded", pcInfo{}, nil, true, 0, ""},
 	}
 	for _, c := range cases {
-		err := checkDesktopGuard(c.info, c.windows, c.excluded)
+		err := checkDesktopGuard(c.info, c.windows, c.excluded, c.consoleWindow)
 		if c.wantCode == "" {
 			if err != nil {
 				t.Errorf("%s: want allowed, got %v", c.name, err)

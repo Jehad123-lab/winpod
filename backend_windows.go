@@ -33,8 +33,10 @@ var (
 
 	procGetForegroundWindow    = user32.NewProc("GetForegroundWindow")
 	procGetWindowTextW         = user32.NewProc("GetWindowTextW")
+	procGetClassNameW          = user32.NewProc("GetClassNameW")
 	procGetWindowThreadPID     = user32.NewProc("GetWindowThreadProcessId")
 	procGetWindowRect          = user32.NewProc("GetWindowRect")
+	procGetAncestor            = user32.NewProc("GetAncestor")
 	procEnumWindows            = user32.NewProc("EnumWindows")
 	procIsWindowVisible        = user32.NewProc("IsWindowVisible")
 	procIsIconic               = user32.NewProc("IsIconic")
@@ -89,6 +91,31 @@ func platformSetConsoleTitle(title string) {
 // 2004 or later; older builds reject the value.
 const wdaExcludeFromCapture = 0x11
 
+func windowClassName(hwnd uintptr) string {
+	var buf [64]uint16
+	n, _, _ := procGetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if n == 0 || int(n) > len(buf) {
+		return ""
+	}
+	return syscall.UTF16ToString(buf[:int(n)])
+}
+
+// platformConsoleOwnerWindow resolves the visible top-level window that owns
+// this console. With the classic console host it is the console window itself.
+// With ConPTY it is normally the hosting terminal window; the pseudo window in
+// between is invisible and must not be used for visibility decisions.
+func platformConsoleOwnerWindow() uintptr {
+	hwnd, _, _ := procGetConsoleWindow.Call()
+	if hwnd == 0 {
+		return 0
+	}
+	const gaRoot = 2
+	if root, _, _ := procGetAncestor.Call(hwnd, gaRoot); root != 0 {
+		return root
+	}
+	return hwnd
+}
+
 // platformExcludeConsoleFromCapture marks the console window — which shows
 // the pairing code — as excluded from screen capture, and reports whether
 // the exclusion is in effect (verified by reading the affinity back, so a
@@ -99,6 +126,9 @@ const wdaExcludeFromCapture = 0x11
 func platformExcludeConsoleFromCapture() bool {
 	hwnd, _, _ := procGetConsoleWindow.Call()
 	if hwnd == 0 {
+		return false
+	}
+	if !canExcludeConsoleWindowClass(windowClassName(hwnd)) {
 		return false
 	}
 	if r, _, _ := procSetWindowDisplayAff.Call(hwnd, wdaExcludeFromCapture); r == 0 {
@@ -164,6 +194,7 @@ func windowInfoFor(hwnd uintptr, cache map[int]string) windowInfo {
 		PID:       int(pid),
 		Bounds:    [4]int{int(rc.Left), int(rc.Top), int(rc.Right), int(rc.Bottom)},
 		Minimized: iconic != 0,
+		HWND:      hwnd,
 	}
 }
 

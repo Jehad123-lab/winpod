@@ -34,12 +34,13 @@ func notSent(code, format string, args ...any) *backendError {
 
 // windowInfo is one top-level window, as pc_list_windows reports it.
 type windowInfo struct {
-	Title      string `json:"title"`
-	Process    string `json:"process"`
-	PID        int    `json:"pid"`
-	Bounds     [4]int `json:"bounds"` // left, top, right, bottom in screen pixels
-	Foreground bool   `json:"foreground,omitempty"`
-	Minimized  bool   `json:"minimized,omitempty"`
+	Title      string  `json:"title"`
+	Process    string  `json:"process"`
+	PID        int     `json:"pid"`
+	Bounds     [4]int  `json:"bounds"` // left, top, right, bottom in screen pixels
+	Foreground bool    `json:"foreground,omitempty"`
+	Minimized  bool    `json:"minimized,omitempty"`
+	HWND       uintptr `json:"-"`
 }
 
 // pcInfo is what the platform backend knows about the machine right now.
@@ -60,6 +61,15 @@ type pcInfo struct {
 // secondary monitor.
 func pointInPrimaryScreen(x, y, width, height int) bool {
 	return x >= 0 && y >= 0 && x < width && y < height
+}
+
+// canExcludeConsoleWindowClass reports whether a console HWND is the real
+// classic conhost window. Under ConPTY, GetConsoleWindow instead returns an
+// invisible PseudoConsoleWindow message window; applying capture exclusion to
+// that surrogate cannot protect the visible terminal window. Unknown future
+// classes deliberately fall back to the conservative visible-console guard.
+func canExcludeConsoleWindowClass(class string) bool {
+	return class == "ConsoleWindowClass"
 }
 
 // lastAction is one delivered (or attempted) input, for pc_status. It never
@@ -145,16 +155,22 @@ var consoleCaptureExcluded atomic.Bool
 //   - Fallback (exclusion unavailable): any visible, non-minimized
 //     WinPod console window refuses screenshot and input until the owner
 //     minimizes it.
-func checkDesktopGuard(info pcInfo, windows []windowInfo, captureExcluded bool) error {
+func checkDesktopGuard(info pcInfo, windows []windowInfo, captureExcluded bool, consoleWindow uintptr) error {
 	if info.Locked {
 		return notSent("device_locked", "the PC is locked; ask the user to unlock it")
 	}
-	if info.Foreground != nil && strings.HasPrefix(info.Foreground.Title, consoleTitlePrefix) {
+	isConsole := func(w *windowInfo) bool {
+		if w == nil {
+			return false
+		}
+		return (consoleWindow != 0 && w.HWND == consoleWindow) || strings.HasPrefix(w.Title, consoleTitlePrefix)
+	}
+	if isConsole(info.Foreground) {
 		return notSent("protected_ui", "the WinPod console is in the foreground; it shows the pairing code and is never read or touched")
 	}
 	if !captureExcluded {
-		for _, w := range windows {
-			if !w.Minimized && strings.HasPrefix(w.Title, consoleTitlePrefix) {
+		for i := range windows {
+			if !windows[i].Minimized && isConsole(&windows[i]) {
 				return notSent("protected_ui", "the WinPod console is visible and this Windows version cannot exclude it from screen capture; ask the user to minimize it")
 			}
 		}
@@ -171,7 +187,7 @@ func (a *App) guardDesktop() error {
 	if !excluded {
 		windows = platformListWindows()
 	}
-	return checkDesktopGuard(platformStatus(), windows, excluded)
+	return checkDesktopGuard(platformStatus(), windows, excluded, platformConsoleOwnerWindow())
 }
 
 // callBackend runs one tool action against the local desktop. It replaces

@@ -286,7 +286,7 @@ func main() {
 	if platformExcludeConsoleFromCapture() {
 		consoleCaptureExcluded.Store(true)
 	} else {
-		emit("WARNING: this window could not be excluded from screen capture (needs Windows 10 version 2004 or later). Keep it minimized after pairing; screenshots and input are refused while it is visible.")
+		emit("WARNING: this window could not be excluded from screen capture (requires Windows 10 version 2004 or later and the classic console host). Keep it minimized after pairing; screenshots and input are refused while it is visible.")
 	}
 
 	hostname := os.Getenv("TS_HOSTNAME")
