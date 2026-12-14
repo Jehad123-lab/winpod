@@ -1,5 +1,9 @@
 # WinPod — DroidPod for your Windows PC
 
+**Your AI agent can now control your Windows PC.** WinPod is an MCP server
+that lets an agent see and drive a spare Windows PC — screenshot, click,
+type, scroll, open apps — from a single `.exe`. No install, no admin.
+
 [![Download WinPod](https://img.shields.io/badge/Download-WinPod%20v0.1.0-1581e6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/shifatmasud/winpod/releases/latest/download/winpod.zip)
 [![Latest release](https://img.shields.io/github/v/release/shifatmasud/winpod?style=for-the-badge&label=release&color=121315)](https://github.com/shifatmasud/winpod/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-121315?style=for-the-badge)](LICENSE)
@@ -122,6 +126,58 @@ Pure Go, no cgo: the Win32 backend is `syscall` + `unsafe` over
 user32/gdi32/kernel32/shell32. A non-Windows build runs the same
 OAuth/MCP server with a stub backend (`unsupported` tool errors), which is
 how the test suite runs on Linux: `go vet ./... && go test ./...`.
+
+## Connect your agent
+
+WinPod prints your MCP URL when it goes LIVE, like
+`https://winpod.<your-tailnet>.ts.net/mcp`. Point any MCP client that
+supports Streamable HTTP + OAuth at it:
+
+**Claude Code**
+
+```bash
+claude mcp add --transport http winpod https://winpod.<your-tailnet>.ts.net/mcp
+```
+
+**Cursor / VS Code / other JSON-config clients**
+
+```json
+{
+  "mcpServers": {
+    "winpod": {
+      "url": "https://winpod.<your-tailnet>.ts.net/mcp"
+    }
+  }
+}
+```
+
+The client opens a consent page; approve it there with the 6-digit pairing
+code from the WinPod console. `pc:read` lets the agent look (screenshot,
+windows, status); `pc:control` also lets it click, type, and open apps.
+
+## Security model
+
+- The MCP endpoint is reachable over Tailscale Funnel, but every request
+  needs an OAuth token. Pairing requires the 6-digit code shown only in
+  the WinPod console on the PC itself — an agent cannot pair itself.
+- Tokens are stored hashed; the pairing code rotates every run and after
+  every successful pairing.
+- Scopes are enforced server-side: a `pc:read` token cannot click or type.
+- The console window is excluded from screen capture
+  (`SetWindowDisplayAffinity` / `WDA_EXCLUDEFROMCAPTURE`), so a paired
+  agent cannot screenshot the pairing code. If capture exclusion is
+  unavailable, screenshots and input are refused while the console is
+  visible. (This hole was caught in review by
+  [HyunSeob](https://github.com/HyunSeob), DroidPod's maintainer — thank you.)
+- WinPod cannot drive a locked screen or UAC prompts, by design.
+
+Found a security issue? See [SECURITY.md](SECURITY.md).
+
+## Contributing
+
+Issues and PRs welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). If WinPod
+gave a spare laptop a second life, a star helps other agent builders
+find it. ⭐
 
 ## License / attribution
 

@@ -1,0 +1,30 @@
+name: Bug report
+description: Something in WinPod does not work
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: WinPod version
+      placeholder: v0.1.0
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version and build
+      placeholder: Windows 10 Home, build 19045
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, what happened instead? Never paste your pairing code or tokens.
+    validations:
+      required: true
+  - type: textarea
+    id: console
+    attributes:
+      label: Console output
+      description: Relevant lines from the WinPod console (redact codes/tokens).
