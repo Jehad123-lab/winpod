@@ -106,15 +106,15 @@ func (a *App) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method_not_allowed"})
 		return
 	}
+	raw, err := readBody(w, r, maxRegisterBody, a.bodyTimeout)
+	if err != nil {
+		writeJSON(w, bodyErrorStatus(err), map[string]any{"error": "invalid_request", "error_description": "registration body must be one JSON object"})
+		return
+	}
 	var body map[string]any
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRegisterBody))
+	decoder := json.NewDecoder(bytes.NewReader(raw))
 	if err := decoder.Decode(&body); err != nil || body == nil {
-		status := http.StatusBadRequest
-		var tooLarge *http.MaxBytesError
-		if err != nil && errors.As(err, &tooLarge) {
-			status = http.StatusRequestEntityTooLarge
-		}
-		writeJSON(w, status, map[string]any{"error": "invalid_request", "error_description": "registration body must be one JSON object"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "registration body must be one JSON object"})
 		return
 	}
 	var extra any
