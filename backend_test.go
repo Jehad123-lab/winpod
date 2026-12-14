@@ -170,6 +170,24 @@ func TestBackendWaitTimeout(t *testing.T) {
 	}
 }
 
+func TestScaledScreenshotSize(t *testing.T) {
+	for _, c := range []struct {
+		w, h, maxWidth int
+		wantW, wantH   int
+	}{
+		{1920, 1080, 1280, 1280, 720},
+		{3840, 2160, 1280, 1280, 720},
+		{2160, 3840, 1280, 720, 1280},
+		{800, 600, 1280, 800, 600},
+		{100, 10000, 500, 5, 500},
+		{0, 0, 1280, 1, 1},
+	} {
+		if gotW, gotH := scaledScreenshotSize(c.w, c.h, c.maxWidth); gotW != c.wantW || gotH != c.wantH {
+			t.Errorf("scaledScreenshotSize(%d, %d, %d) = %dx%d, want %dx%d", c.w, c.h, c.maxWidth, gotW, gotH, c.wantW, c.wantH)
+		}
+	}
+}
+
 // The desktop guard keeps the pairing code out of screenshots and input:
 // locked PC, console in the foreground, and — when capture exclusion is
 // unavailable — a visible background console all refuse. A minimized

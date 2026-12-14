@@ -57,6 +57,8 @@ var (
 	procCreateCompatibleBitmap = gdi32.NewProc("CreateCompatibleBitmap")
 	procSelectObject           = gdi32.NewProc("SelectObject")
 	procBitBlt                 = gdi32.NewProc("BitBlt")
+	procStretchBlt             = gdi32.NewProc("StretchBlt")
+	procSetStretchBltMode      = gdi32.NewProc("SetStretchBltMode")
 	procGetDIBits              = gdi32.NewProc("GetDIBits")
 	procDeleteObject           = gdi32.NewProc("DeleteObject")
 	procDeleteDC               = gdi32.NewProc("DeleteDC")
@@ -612,6 +614,8 @@ func platformOpenURL(url string) error {
 
 // platformScreenshot captures the primary display with GDI and returns the
 // same shape phone_screenshot does, so mcp.go can hand it over as an image.
+// The bitmap is captured at the returned image size rather than materializing
+// full-resolution pixel buffers and resizing them afterwards.
 func platformScreenshot(maxWidth, quality int) (map[string]any, error) {
 	w, h := screenSize()
 	if w <= 0 || h <= 0 {
@@ -629,6 +633,7 @@ func platformScreenshot(maxWidth, quality int) (map[string]any, error) {
 	if quality > 95 {
 		quality = 95
 	}
+	dw, dh := scaledScreenshotSize(w, h, maxWidth)
 
 	screenDC, _, _ := procGetDC.Call(0)
 	if screenDC == 0 {
@@ -640,7 +645,7 @@ func platformScreenshot(maxWidth, quality int) (map[string]any, error) {
 		return nil, &backendError{outcomeUnknown, "screenshot_failed", "CreateCompatibleDC failed"}
 	}
 	defer procDeleteDC.Call(memDC)
-	bmp, _, _ := procCreateCompatibleBitmap.Call(screenDC, uintptr(w), uintptr(h))
+	bmp, _, _ := procCreateCompatibleBitmap.Call(screenDC, uintptr(dw), uintptr(dh))
 	if bmp == 0 {
 		return nil, &backendError{outcomeUnknown, "screenshot_failed", "CreateCompatibleBitmap failed"}
 	}
@@ -652,108 +657,60 @@ func platformScreenshot(maxWidth, quality int) (map[string]any, error) {
 			old = 0
 		}
 	}
+
 	// SRCCOPY | CAPTUREBLT: include layered windows.
-	r, _, _ := procBitBlt.Call(memDC, 0, 0, uintptr(w), uintptr(h), screenDC, 0, 0, 0x00CC0020|0x40000000)
+	const copyBits = 0x00CC0020 | 0x40000000
+	var r uintptr
+	if dw == w && dh == h {
+		r, _, _ = procBitBlt.Call(memDC, 0, 0, uintptr(dw), uintptr(dh), screenDC, 0, 0, copyBits)
+	} else {
+		const halftone = 4
+		if oldMode, _, _ := procSetStretchBltMode.Call(memDC, halftone); oldMode == 0 {
+			restoreBitmap()
+			return nil, &backendError{outcomeUnknown, "screenshot_failed", "SetStretchBltMode failed"}
+		}
+		r, _, _ = procStretchBlt.Call(memDC, 0, 0, uintptr(dw), uintptr(dh), screenDC, 0, 0, uintptr(w), uintptr(h), copyBits)
+	}
 	// GetDIBits requires the bitmap not to be selected into a device context.
-	// Restore before every branch, including the BitBlt failure path, so the
+	// Restore before every branch, including the capture failure path, so the
 	// deferred DeleteObject can actually delete the bitmap.
 	restoreBitmap()
 	if r == 0 {
-		return nil, &backendError{outcomeUnknown, "screenshot_failed", "BitBlt failed"}
+		return nil, &backendError{outcomeUnknown, "screenshot_failed", "screen capture failed"}
 	}
 
 	// BITMAPINFOHEADER, top-down 32bpp.
 	var bmi [40]byte
 	*(*uint32)(unsafe.Pointer(&bmi[0])) = 40
-	*(*int32)(unsafe.Pointer(&bmi[4])) = int32(w)
-	*(*int32)(unsafe.Pointer(&bmi[8])) = int32(-h)
+	*(*int32)(unsafe.Pointer(&bmi[4])) = int32(dw)
+	*(*int32)(unsafe.Pointer(&bmi[8])) = int32(-dh)
 	*(*uint16)(unsafe.Pointer(&bmi[12])) = 1
 	*(*uint16)(unsafe.Pointer(&bmi[14])) = 32
-	pixels := make([]byte, w*h*4)
-	lines, _, _ := procGetDIBits.Call(memDC, bmp, 0, uintptr(h),
+	pixels := make([]byte, dw*dh*4)
+	lines, _, _ := procGetDIBits.Call(memDC, bmp, 0, uintptr(dh),
 		uintptr(unsafe.Pointer(&pixels[0])), uintptr(unsafe.Pointer(&bmi[0])), 0)
-	if int(lines) != h {
+	if int(lines) != dh {
 		return nil, &backendError{outcomeUnknown, "screenshot_failed",
-			fmt.Sprintf("GetDIBits returned %d of %d lines", lines, h)}
+			fmt.Sprintf("GetDIBits returned %d of %d lines", lines, dh)}
 	}
 
-	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	img := image.NewRGBA(image.Rect(0, 0, dw, dh))
 	for i := 0; i < len(pixels); i += 4 {
 		img.Pix[i+0] = pixels[i+2] // BGR(A) -> RGB
 		img.Pix[i+1] = pixels[i+1]
 		img.Pix[i+2] = pixels[i+0]
 		img.Pix[i+3] = 0xFF
 	}
-	out := img
-	if w > maxWidth {
-		out = resizeBilinear(img, maxWidth, h*maxWidth/w)
-	}
 	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, out, &jpeg.Options{Quality: quality}); err != nil {
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
 		return nil, &backendError{outcomeUnknown, "screenshot_failed", "JPEG encode failed: " + err.Error()}
 	}
-	b := out.Bounds()
 	return map[string]any{
 		"mime_type":     "image/jpeg",
 		"base64":        base64.StdEncoding.EncodeToString(buf.Bytes()),
 		"screen_width":  w,
 		"screen_height": h,
-		"image_width":   b.Dx(),
-		"image_height":  b.Dy(),
+		"image_width":   dw,
+		"image_height":  dh,
 	}, nil
-}
-
-// resizeBilinear scales down for the screenshot; nearest-neighbour makes
-// small text unreadable, which is the whole point of the image.
-func resizeBilinear(src *image.RGBA, dw, dh int) *image.RGBA {
-	if dw < 1 {
-		dw = 1
-	}
-	if dh < 1 {
-		dh = 1
-	}
-	sb := src.Bounds()
-	sw, sh := sb.Dx(), sb.Dy()
-	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
-	xRatio := float64(sw) / float64(dw)
-	yRatio := float64(sh) / float64(dh)
-	for y := 0; y < dh; y++ {
-		sy := (float64(y)+0.5)*yRatio - 0.5
-		y0 := int(sy)
-		fy := sy - float64(y0)
-		if y0 < 0 {
-			y0, fy = 0, 0
-		}
-		if y0 > sh-2 {
-			y0, fy = sh-2, 1
-		}
-		if sh == 1 {
-			y0, fy = 0, 0
-		}
-		for x := 0; x < dw; x++ {
-			sx := (float64(x)+0.5)*xRatio - 0.5
-			x0 := int(sx)
-			fx := sx - float64(x0)
-			if x0 < 0 {
-				x0, fx = 0, 0
-			}
-			if x0 > sw-2 {
-				x0, fx = sw-2, 1
-			}
-			if sw == 1 {
-				x0, fx = 0, 0
-			}
-			di := dst.PixOffset(x, y)
-			for c := 0; c < 3; c++ {
-				p00 := float64(src.Pix[src.PixOffset(x0, y0)+c])
-				p10 := float64(src.Pix[src.PixOffset(min(x0+1, sw-1), y0)+c])
-				p01 := float64(src.Pix[src.PixOffset(x0, min(y0+1, sh-1))+c])
-				p11 := float64(src.Pix[src.PixOffset(min(x0+1, sw-1), min(y0+1, sh-1))+c])
-				v := p00*(1-fx)*(1-fy) + p10*fx*(1-fy) + p01*(1-fx)*fy + p11*fx*fy
-				dst.Pix[di+c] = uint8(v + 0.5)
-			}
-			dst.Pix[di+3] = 0xFF
-		}
-	}
-	return dst
 }

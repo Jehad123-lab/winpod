@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -79,6 +80,46 @@ func canExcludeConsoleWindowClass(class string) bool {
 type consoleWindowState struct {
 	Owner          uintptr
 	UnresolvedHost bool
+}
+
+// scaledScreenshotSize fits a display inside a maxWidth square. Bounding the
+// long edge rather than only the width also bounds portrait and unusually
+// shaped displays, so screenshot memory stays proportional to the returned
+// image rather than the physical display.
+func scaledScreenshotSize(w, h, maxWidth int) (int, int) {
+	if w < 1 || h < 1 {
+		return 1, 1
+	}
+	if maxWidth < 1 {
+		maxWidth = 1
+	}
+	long := w
+	if h > long {
+		long = h
+	}
+	if long <= maxWidth {
+		return w, h
+	}
+	dw := int(int64(w) * int64(maxWidth) / int64(long))
+	dh := int(int64(h) * int64(maxWidth) / int64(long))
+	if dw < 1 {
+		dw = 1
+	}
+	if dh < 1 {
+		dh = 1
+	}
+	return dw, dh
+}
+
+var screenshotMu sync.Mutex
+
+func captureScreenshot(guard func() error, maxWidth, quality int) (map[string]any, error) {
+	screenshotMu.Lock()
+	defer screenshotMu.Unlock()
+	if err := guard(); err != nil {
+		return nil, err
+	}
+	return platformScreenshot(maxWidth, quality)
 }
 
 // lastAction is one delivered (or attempted) input, for pc_status. It never
@@ -239,10 +280,7 @@ func (a *App) dispatchBackend(ctx context.Context, action string, args map[strin
 		res, err := a.backendStatus()
 		return res, "", err
 	case "screenshot":
-		if err := a.guardDesktop(); err != nil {
-			return nil, "", err
-		}
-		shot, err := platformScreenshot(argInt(args, "max_width", 1280), argInt(args, "quality", 75))
+		shot, err := captureScreenshot(a.guardDesktop, argInt(args, "max_width", 1280), argInt(args, "quality", 75))
 		if err != nil {
 			return nil, "", err
 		}
