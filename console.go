@@ -42,12 +42,17 @@ func (a *App) currentPairingCode() (string, error) {
 	return a.codeValue, nil
 }
 
-// rotatePairingCode picks a fresh code and shows it in the console.
+// rotatePairingCode picks a fresh code and shows it in the console. Rotation
+// is serialized with validation so a request approved just before the rotation
+// cannot leave the old code usable afterwards.
 func (a *App) rotatePairingCode(reason string) {
 	code := generatePairingCode()
+	a.pairingMu.Lock()
+	a.consumedPairing = ""
 	a.codeMu.Lock()
 	a.codeValue = code
 	a.codeMu.Unlock()
+	a.pairingMu.Unlock()
 	emit("Pairing code (%s): %s %s", reason, code[:3], code[3:])
 	emit("Enter it only on the WinPod consent page when pairing a client. Never send it to the agent.")
 }

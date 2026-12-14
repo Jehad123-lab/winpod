@@ -11,10 +11,12 @@ import (
 )
 
 const (
-	deviceGrantType = "urn:ietf:params:oauth:grant-type:device_code"
-	deviceTTL       = 10 * time.Minute
-	deviceInterval  = 5 * time.Second
-	maxDeviceGrants = 128
+	deviceGrantType       = "urn:ietf:params:oauth:grant-type:device_code"
+	deviceTTL             = 10 * time.Minute
+	deviceInterval        = 5 * time.Second
+	maxDeviceGrants       = 128
+	deviceStartsPerWindow = 3
+	deviceStartWindow     = time.Minute
 )
 
 // RFC 8628. Only the client sees the device code. The browser can
@@ -32,6 +34,22 @@ func (a *App) expireDevicesLocked(now time.Time) {
 			delete(a.devices, k)
 		}
 	}
+}
+
+// allowDeviceStartLocked is a small fixed-window limiter for new device
+// requests. At three starts per minute an attacker can keep at most about
+// thirty of the 128 slots occupied before earlier requests expire. The caller
+// holds a.mu.
+func (a *App) allowDeviceStartLocked(now time.Time) bool {
+	if a.deviceWindowStart.IsZero() || now.Before(a.deviceWindowStart) || now.Sub(a.deviceWindowStart) >= deviceStartWindow {
+		a.deviceWindowStart = now
+		a.deviceWindowCount = 0
+	}
+	if a.deviceWindowCount >= deviceStartsPerWindow {
+		return false
+	}
+	a.deviceWindowCount++
+	return true
 }
 
 func (a *App) handleDevice(w http.ResponseWriter, r *http.Request) {
@@ -84,6 +102,18 @@ func (a *App) handleDevice(w http.ResponseWriter, r *http.Request) {
 		a.mu.Unlock()
 		oauthError(w, 429, "temporarily_unavailable", "Too many pending requests.")
 		return
+	}
+	if !a.allowDeviceStartLocked(now) {
+		a.mu.Unlock()
+		oauthError(w, 429, "temporarily_unavailable", "Too many new device requests; try again later.")
+		return
+	}
+	// Retrying the flow replaces the client's earlier request instead of
+	// occupying another slot.
+	for key, grant := range a.devices {
+		if grant.clientID == id {
+			delete(a.devices, key)
+		}
 	}
 	code := randomB64(32)
 	// 60 random bits, grouped for manual entry.

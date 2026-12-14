@@ -45,6 +45,10 @@ const (
 	maxUnlinkedClients = 50
 	// maxRegisterBody bounds a single registration for the same reason.
 	maxRegisterBody = 16 << 10
+	// Registration is rare in normal use, but the endpoint is unauthenticated
+	// and every accepted registration is persisted. This bounds disk churn even
+	// when the registrations themselves are within the count and size caps.
+	defaultRegistrationsPerHour = 10
 )
 
 // The two ways the MCP endpoint can be served (TS_MODE).
@@ -83,8 +87,12 @@ type App struct {
 	// It is looked up on every approval so rotating it takes effect
 	// immediately. Tests substitute their own.
 	pairingCode func() (string, error)
-	codeMu      sync.Mutex
-	codeValue   string
+	// pairingMu serializes validation, consumption and rotation of the
+	// pairing code. codeMu protects only the displayed value itself.
+	pairingMu       sync.Mutex
+	consumedPairing string
+	codeMu          sync.Mutex
+	codeValue       string
 
 	// lastActions is the recent-input log pc_status reports.
 	lastMu      sync.Mutex
@@ -98,6 +106,18 @@ type App struct {
 	pairFailures    int
 	pairLastFailure time.Time
 	pairLockedUntil time.Time
+
+	// Device-flow starts are rare and owner-interactive, so a small global
+	// rate limit keeps an unauthenticated client from filling the pending
+	// grant table faster than requests can expire.
+	deviceWindowStart time.Time
+	deviceWindowCount int
+
+	// Dynamic registration is open to the network. The fixed-window limiter
+	// keeps it from forcing a synchronized state-file write at request rate.
+	registerWindowStart  time.Time
+	registerWindowCount  int
+	registrationsPerHour int
 
 	// bodyTimeout is how long a request body may take to arrive.
 	bodyTimeout time.Duration
@@ -123,12 +143,13 @@ func sha256B64(s string) string {
 
 func newApp(stateDir string) *App {
 	a := &App{
-		statePath:   filepath.Join(stateDir, "mcp-state.json"),
-		devices:     make(map[string]*deviceGrant),
-		authCodes:   make(map[string]AuthCodeRecord),
-		now:         time.Now,
-		bodyTimeout: publicBodyTimeout,
-		mode:        modeFunnel,
+		statePath:            filepath.Join(stateDir, "mcp-state.json"),
+		devices:              make(map[string]*deviceGrant),
+		authCodes:            make(map[string]AuthCodeRecord),
+		now:                  time.Now,
+		bodyTimeout:          publicBodyTimeout,
+		mode:                 modeFunnel,
+		registrationsPerHour: defaultRegistrationsPerHour,
 	}
 	a.pairingCode = a.currentPairingCode
 	a.lease = newScreenLease(func() time.Time { return a.now() })

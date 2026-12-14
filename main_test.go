@@ -70,6 +70,7 @@ func authorizeForm(clientID, pairingCode string) url.Values {
 	return url.Values{
 		"client_id":             {clientID},
 		"redirect_uri":          {testRedirect},
+		"response_type":         {"code"},
 		"state":                 {"state-xyz"},
 		"code_challenge":        {sha256B64(testVerifier)},
 		"code_challenge_method": {"S256"},
@@ -143,7 +144,7 @@ func TestAuthorizeGetShowsPairingForm(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
-	for _, want := range []string{`name="pairing_code"`, "Test Client", `value="state-xyz"`, `value="` + sha256B64(testVerifier) + `"`} {
+	for _, want := range []string{`name="pairing_code"`, "Test Client", `name="response_type" value="code"`, `value="state-xyz"`, `value="` + sha256B64(testVerifier) + `"`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("consent page is missing %q", want)
 		}
@@ -315,6 +316,63 @@ func TestRegisterRejectsBadRedirectURIs(t *testing.T) {
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusBadRequest {
 			t.Errorf("redirect_uris %v: status %d, want 400", uris, resp.StatusCode)
+		}
+	}
+}
+
+func TestRegisterRejectsMalformedJSON(t *testing.T) {
+	app, _, srv := newTestApp(t)
+	for name, body := range map[string]string{
+		"empty":         "",
+		"truncated":     `{"client_name":`,
+		"null":          `null`,
+		"array":         `[]`,
+		"trailing data": `{} {}`,
+	} {
+		resp, err := http.Post(srv.URL+"/oauth/register", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", name, resp.StatusCode)
+		}
+	}
+	if total, _ := countClients(app); total != 0 {
+		t.Fatalf("malformed registrations stored %d clients", total)
+	}
+}
+
+func TestRegisterRateLimit(t *testing.T) {
+	app, clock, srv := newTestApp(t)
+	app.registrationsPerHour = 2
+	registerClient(t, srv, testRedirect)
+	registerClient(t, srv, testRedirect)
+
+	resp, err := http.Post(srv.URL+"/oauth/register", "application/json", strings.NewReader(`{"redirect_uris":["`+testRedirect+`"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("third registration in the window: status %d, want 429", resp.StatusCode)
+	}
+	clock.t = clock.t.Add(time.Hour)
+	registerClient(t, srv, testRedirect)
+}
+
+func TestAuthorizeRequiresCodeResponseType(t *testing.T) {
+	_, _, srv := newTestApp(t)
+	clientID := registerClient(t, srv, testRedirect)
+	for name, set := range map[string]func(url.Values){
+		"missing": func(v url.Values) { v.Del("response_type") },
+		"token":   func(v url.Values) { v.Set("response_type", "token") },
+	} {
+		form := authorizeForm(clientID, testCode)
+		set(form)
+		resp, _ := postAuthorize(t, srv, form)
+		if resp.StatusCode != http.StatusBadRequest || resp.Header.Get("Location") != "" {
+			t.Errorf("%s response_type: status %d location %q, want 400 without redirect", name, resp.StatusCode, resp.Header.Get("Location"))
 		}
 	}
 }
@@ -556,6 +614,7 @@ func hasClient(app *App, id string) bool {
 // capped by dropping the oldest. Paired clients are never the ones dropped.
 func TestRegisterPrunesOldestUnlinkedClients(t *testing.T) {
 	app, clock, srv := newTestApp(t)
+	app.registrationsPerHour = maxUnlinkedClients * 3
 
 	paired := registerClient(t, srv, testRedirect)
 	access, refresh := issueToken(t, srv, paired)
@@ -611,6 +670,7 @@ func TestRegisterPrunesOldestUnlinkedClients(t *testing.T) {
 func TestRegisterCapHoldsWithinOneSecond(t *testing.T) {
 	// The clock does not move: every registration has the same created_at.
 	app, _, srv := newTestApp(t)
+	app.registrationsPerHour = maxUnlinkedClients * 3
 	for i := 0; i < maxUnlinkedClients*2; i++ {
 		if id := registerClient(t, srv, testRedirect); !hasClient(app, id) {
 			t.Fatalf("registration %d was pruned as soon as it was made", i)
@@ -658,8 +718,8 @@ func TestRegisterRejectsOversizedBody(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if total, _ := countClients(app); resp.StatusCode != http.StatusBadRequest || total != 0 {
-		t.Errorf("oversized registration: status %d, %d clients stored; want 400 and none", resp.StatusCode, total)
+	if total, _ := countClients(app); resp.StatusCode != http.StatusRequestEntityTooLarge || total != 0 {
+		t.Errorf("oversized registration: status %d, %d clients stored; want 413 and none", resp.StatusCode, total)
 	}
 }
 

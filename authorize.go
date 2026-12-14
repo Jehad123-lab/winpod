@@ -51,13 +51,19 @@ func normalizePairingCode(s string) string {
 	return strings.NewReplacer(" ", "", "-", "", "\t", "").Replace(strings.TrimSpace(s))
 }
 
-// checkPairingCode verifies input against the console's code. The lockout check
-// and the failure bookkeeping happen under one lock so concurrent guesses
-// cannot all slip through before the first one is counted. When the result
-// is pairingLocked, the duration is how long the caller has to wait.
+// checkPairingCode verifies input against the console's code. Validation and
+// consumption of the code are serialized with rotation, so requests already in
+// flight cannot reuse a code after the first successful approval. The lockout
+// check and failure bookkeeping happen under a.mu so concurrent guesses cannot
+// all slip through before the first one is counted. When the result is
+// pairingLocked, the duration is how long the caller has to wait.
 func (a *App) checkPairingCode(input string) (pairingResult, time.Duration) {
+	a.pairingMu.Lock()
+	defer a.pairingMu.Unlock()
+
 	want, err := a.pairingCode()
-	available := err == nil && isSixDigits(want)
+	consumed := want != "" && subtle.ConstantTimeCompare([]byte(want), []byte(a.consumedPairing)) == 1
+	available := err == nil && isSixDigits(want) && !consumed
 	got := normalizePairingCode(input)
 	now := a.now()
 
@@ -68,13 +74,17 @@ func (a *App) checkPairingCode(input string) (pairingResult, time.Duration) {
 		return pairingLocked, a.pairLockedUntil.Sub(now)
 	}
 	if !available {
-		// Fail closed: without a console code nothing can be approved.
+		// Fail closed: without a usable console code nothing can be approved.
 		return pairingUnavailable, 0
 	}
 	if a.pairFailures > 0 && now.Sub(a.pairLastFailure) > pairingFailureDecay {
 		a.pairFailures = 0
 	}
 	if subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1 {
+		// Consume the code before the mutex is released. The approval path
+		// rotates in a fresh one immediately afterwards; until then pairing
+		// fails closed rather than admitting a concurrent reuse attempt.
+		a.consumedPairing = want
 		if a.pairFailures != 0 {
 			a.pairFailures = 0
 			a.savePairingLocked()
@@ -251,6 +261,7 @@ type consentData struct {
 	ClientName          string
 	ClientID            string
 	RedirectURI         string
+	ResponseType        string
 	State               string
 	CodeChallenge       string
 	CodeChallengeMethod string
@@ -331,6 +342,7 @@ func renderConsent(w http.ResponseWriter, status int, d consentData) {
 			for _, f := range [][2]string{
 				{"client_id", d.ClientID},
 				{"redirect_uri", d.RedirectURI},
+				{"response_type", d.ResponseType},
 				{"state", d.State},
 				{"code_challenge", d.CodeChallenge},
 				{"code_challenge_method", d.CodeChallengeMethod},
@@ -413,6 +425,7 @@ func (a *App) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	d := consentData{
 		ClientID:            r.Form.Get("client_id"),
 		RedirectURI:         r.Form.Get("redirect_uri"),
+		ResponseType:        r.Form.Get("response_type"),
 		State:               r.Form.Get("state"),
 		CodeChallenge:       r.Form.Get("code_challenge"),
 		CodeChallengeMethod: r.Form.Get("code_challenge_method"),
@@ -435,6 +448,11 @@ func (a *App) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	if !redirectAllowed(client, d.RedirectURI) {
 		renderConsent(w, http.StatusBadRequest, consentData{Fatal: true,
 			Error: "This request would return to an address the client did not register, so it cannot be approved."})
+		return
+	}
+	if d.ResponseType != "code" {
+		renderConsent(w, http.StatusBadRequest, consentData{Fatal: true,
+			Error: "This request did not ask for the authorization-code response type WinPod supports. Update the MCP client and try again."})
 		return
 	}
 	d.ClientName = client.ClientName
