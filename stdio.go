@@ -22,7 +22,6 @@ import (
 	"io"
 	"log"
 	"os"
-	"strings"
 )
 
 func wantsStdio(args []string, getenv func(string) string) bool {
@@ -94,23 +93,26 @@ func serveStdio(ctx context.Context, in io.Reader, out io.Writer, app *App) erro
 
 func stdioResponses(ctx context.Context, app *App, line []byte) []any {
 	// Tolerate a JSON-RPC batch even though current MCP removed batching;
-	// registries and older clients still occasionally send one.
-	if strings.HasPrefix(string(line), "[") {
-		var batch []map[string]any
-		if err := json.Unmarshal(line, &batch); err != nil {
-			return []any{parseError()}
+	// registries and older clients still occasionally send one. A valid batch
+	// is answered as one array frame, not as adjacent response objects.
+	if bytes.HasPrefix(line, []byte("[")) {
+		responses, asArray := handleRPCBatch(ctx, line, func(ctx context.Context, msg map[string]any) map[string]any {
+			return stdioResponse(ctx, app, msg)
+		})
+		if len(responses) == 0 {
+			return nil
 		}
-		var out []any
-		for _, msg := range batch {
-			if resp := stdioResponse(ctx, app, msg); resp != nil {
-				out = append(out, resp)
-			}
+		if !asArray {
+			return responses
 		}
-		return out
+		return []any{responses}
+	}
+	if !json.Valid(line) {
+		return []any{parseError()}
 	}
 	var msg map[string]any
 	if err := json.Unmarshal(line, &msg); err != nil || msg == nil {
-		return []any{parseError()}
+		return []any{invalidRPCRequest(nil)}
 	}
 	if resp := stdioResponse(ctx, app, msg); resp != nil {
 		return []any{resp}
@@ -119,7 +121,8 @@ func stdioResponses(ctx context.Context, app *App, line []byte) []any {
 }
 
 func stdioResponse(ctx context.Context, app *App, msg map[string]any) map[string]any {
-	if method, _ := msg["method"].(string); method == "tools/call" && app.paused.Load() {
+	_, hasID := msg["id"]
+	if method, _ := msg["method"].(string); hasID && method == "tools/call" && app.paused.Load() {
 		return map[string]any{
 			"jsonrpc": "2.0",
 			"id":      msg["id"],
@@ -127,12 +130,4 @@ func stdioResponse(ctx context.Context, app *App, msg map[string]any) map[string
 		}
 	}
 	return app.handleRPC(ctx, msg)
-}
-
-func parseError() map[string]any {
-	return map[string]any{
-		"jsonrpc": "2.0",
-		"id":      nil,
-		"error":   map[string]any{"code": -32700, "message": "Parse error"},
-	}
 }

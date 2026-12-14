@@ -8,7 +8,22 @@ import (
 	"log"
 )
 
-const serverVersion = "0.7.1"
+const (
+	serverVersion      = "0.1.0"
+	mcpProtocolVersion = "2025-03-26"
+)
+
+func rpcError(id any, code int, message string) map[string]any {
+	return map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"error":   map[string]any{"code": code, "message": message},
+	}
+}
+
+func invalidRPCRequest(id any) map[string]any {
+	return rpcError(id, -32600, "Invalid Request")
+}
 
 func textResult(id any, text string, isError bool) map[string]any {
 	result := map[string]any{
@@ -70,28 +85,42 @@ func injectScreenLease(raw json.RawMessage, snap *leaseSnapshot) json.RawMessage
 }
 
 func (a *App) handleRPC(ctx context.Context, msg map[string]any) map[string]any {
-	id := msg["id"]
-	method, _ := msg["method"].(string)
+	id, hasID := msg["id"]
+	if !hasID {
+		id = nil
+	}
+	method, methodOK := msg["method"].(string)
+	if msg["jsonrpc"] != "2.0" || !methodOK || method == "" {
+		return invalidRPCRequest(id)
+	}
+	// A valid JSON-RPC notification never receives a response. MCP requests
+	// with side effects, including tools/call, are not notifications and must
+	// carry an id.
+	if !hasID {
+		return nil
+	}
 	params, _ := msg["params"].(map[string]any)
 	if params == nil {
 		params = map[string]any{}
 	}
+	if method == "notifications/initialized" || method == "notifications/cancelled" {
+		// These are MCP notifications, not requests. Once they carry an id they
+		// are malformed rather than something that should receive a result.
+		return invalidRPCRequest(id)
+	}
 
 	switch method {
-	case "notifications/initialized", "notifications/cancelled":
-		return nil
 	case "ping":
 		return map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{}}
 	case "initialize":
-		proto, _ := params["protocolVersion"].(string)
-		if proto == "" {
-			proto = "2025-03-26"
-		}
+		// WinPod implements the 2025-03-26 behavior. Echo that version when
+		// asked for it; otherwise counteroffer it instead of claiming support
+		// for whatever version the client sent.
 		return map[string]any{
 			"jsonrpc": "2.0",
 			"id":      id,
 			"result": map[string]any{
-				"protocolVersion": proto,
+				"protocolVersion": mcpProtocolVersion,
 				"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
 				"serverInfo":      map[string]any{"name": "winpod", "version": serverVersion},
 				"instructions":    mcpInstructions,
@@ -192,4 +221,35 @@ func (a *App) handleRPC(ctx context.Context, msg map[string]any) map[string]any 
 			"error":   map[string]any{"code": -32601, "message": "Method not found: " + method},
 		}
 	}
+}
+
+func parseError() map[string]any {
+	return rpcError(nil, -32700, "Parse error")
+}
+
+// handleRPCBatch decodes and handles a JSON-RPC batch. The boolean is true
+// when the input was a valid nonempty batch and responses must therefore be
+// encoded as one array. Parse errors and the empty batch produce a single
+// response object instead, as JSON-RPC requires. Entries that are valid JSON
+// but not request objects receive their own invalid-request errors.
+func handleRPCBatch(ctx context.Context, data []byte, handle func(context.Context, map[string]any) map[string]any) ([]any, bool) {
+	var rawMessages []json.RawMessage
+	if err := json.Unmarshal(data, &rawMessages); err != nil {
+		return []any{parseError()}, false
+	}
+	if len(rawMessages) == 0 {
+		return []any{invalidRPCRequest(nil)}, false
+	}
+	out := make([]any, 0, len(rawMessages))
+	for _, raw := range rawMessages {
+		var msg map[string]any
+		if err := json.Unmarshal(raw, &msg); err != nil || msg == nil {
+			out = append(out, invalidRPCRequest(nil))
+			continue
+		}
+		if resp := handle(ctx, msg); resp != nil {
+			out = append(out, resp)
+		}
+	}
+	return out, true
 }

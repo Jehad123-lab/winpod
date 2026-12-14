@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -74,5 +75,55 @@ func TestRoutesAnswerByPathAndMethod(t *testing.T) {
 	resp.Body.Close()
 	if h := resp.Header.Get("WWW-Authenticate"); !strings.Contains(h, "/.well-known/oauth-protected-resource") {
 		t.Errorf("WWW-Authenticate = %q, want a pointer to the resource metadata", h)
+	}
+}
+
+func TestMCPJSONRPCBatchSemantics(t *testing.T) {
+	_, _, srv := newTestApp(t)
+	clientID := registerClient(t, srv, testRedirect)
+	access, _ := issueToken(t, srv, clientID)
+	post := func(body string) (int, []byte) {
+		t.Helper()
+		req, _ := http.NewRequest("POST", srv.URL+"/mcp", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+access)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, raw
+	}
+
+	status, raw := post(`[]`)
+	if status != http.StatusBadRequest {
+		t.Fatalf("empty batch: status %d, want 400", status)
+	}
+	var single map[string]any
+	if err := json.Unmarshal(raw, &single); err != nil {
+		t.Fatalf("empty batch response is not one object: %s", raw)
+	}
+	if errObj, _ := single["error"].(map[string]any); errObj["code"] != float64(-32600) {
+		t.Fatalf("empty batch response = %s, want invalid request", raw)
+	}
+
+	status, raw = post(`[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","method":"ping"},1]`)
+	if status != http.StatusOK {
+		t.Fatalf("mixed batch: status %d, want 200 (%s)", status, raw)
+	}
+	var batch []map[string]any
+	if err := json.Unmarshal(raw, &batch); err != nil || len(batch) != 2 {
+		t.Fatalf("mixed batch did not produce one array of two responses: %s", raw)
+	}
+	if batch[0]["id"] != float64(1) {
+		t.Errorf("first batch response id = %v, want 1", batch[0]["id"])
+	}
+	if errObj, _ := batch[1]["error"].(map[string]any); errObj["code"] != float64(-32600) {
+		t.Errorf("invalid batch entry response = %v, want invalid request", batch[1])
+	}
+
+	status, raw = post(`[{"jsonrpc":"2.0","method":"ping"}]`)
+	if status != http.StatusAccepted || len(raw) != 0 {
+		t.Errorf("notification-only batch: status %d body %q, want 202 empty", status, raw)
 	}
 }
