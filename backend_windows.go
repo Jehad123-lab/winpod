@@ -325,6 +325,10 @@ const (
 )
 
 func platformClick(x, y int, button string, double bool) error {
+	w, h := screenSize()
+	if !pointInPrimaryScreen(x, y, w, h) {
+		return notSent("invalid_argument", "click coordinates %d,%d are outside the primary display (%dx%d)", x, y, w, h)
+	}
 	var down, up uint32
 	switch button {
 	case "left":
@@ -356,8 +360,17 @@ func platformClick(x, y int, button string, double bool) error {
 }
 
 func platformScroll(x, y, delta int, horizontal bool) error {
-	if x >= 0 && y >= 0 {
-		_, _, _ = procSetCursorPos.Call(uintptr(int32(x)), uintptr(int32(y)))
+	if (x < 0) != (y < 0) {
+		return notSent("invalid_argument", "scroll needs both x and y, or neither")
+	}
+	if x >= 0 {
+		w, h := screenSize()
+		if !pointInPrimaryScreen(x, y, w, h) {
+			return notSent("invalid_argument", "scroll coordinates %d,%d are outside the primary display (%dx%d)", x, y, w, h)
+		}
+		if r, _, errno := procSetCursorPos.Call(uintptr(int32(x)), uintptr(int32(y))); r == 0 {
+			return notSent("input_failed", "SetCursorPos(%d,%d) failed: %v", x, y, errno)
+		}
 		time.Sleep(30 * time.Millisecond)
 	}
 	flags := uint32(mouseWheel)
@@ -371,32 +384,52 @@ func platformScroll(x, y, delta int, horizontal bool) error {
 // and any script. Newlines become Enter and tabs become Tab, since a literal
 // control character is not what a text field expects.
 func platformType(text string) error {
-	var inputs []input
+	const chunkSize = 512
+	inputs := make([]input, 0, chunkSize)
+	flush := func() error {
+		if len(inputs) == 0 {
+			return nil
+		}
+		if err := sendInputs(inputs); err != nil {
+			return err
+		}
+		inputs = inputs[:0]
+		return nil
+	}
+	queue := func(events ...input) error {
+		// Flush before appending so memory use stays bounded no matter how
+		// long the pasted text is. One rune produces at most four events.
+		if len(inputs)+len(events) > chunkSize {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+		inputs = append(inputs, events...)
+		return nil
+	}
 	for _, r := range text {
 		switch r {
 		case '\r':
 			continue
 		case '\n':
-			inputs = append(inputs, keyInput(vkReturn, 0, 0), keyInput(vkReturn, 0, keyUpFlag))
+			if err := queue(keyInput(vkReturn, 0, 0), keyInput(vkReturn, 0, keyUpFlag)); err != nil {
+				return err
+			}
 		case '\t':
-			inputs = append(inputs, keyInput(vkTab, 0, 0), keyInput(vkTab, 0, keyUpFlag))
+			if err := queue(keyInput(vkTab, 0, 0), keyInput(vkTab, 0, keyUpFlag)); err != nil {
+				return err
+			}
 		default:
 			for _, unit := range utf16.Encode([]rune{r}) {
-				inputs = append(inputs,
+				if err := queue(
 					keyInput(0, unit, keyUnicode),
-					keyInput(0, unit, keyUnicode|keyUpFlag))
+					keyInput(0, unit, keyUnicode|keyUpFlag)); err != nil {
+					return err
+				}
 			}
 		}
 	}
-	// SendInput in chunks so a long paste does not build one huge array.
-	for len(inputs) > 0 {
-		n := min(len(inputs), 512)
-		if err := sendInputs(inputs[:n]); err != nil {
-			return err
-		}
-		inputs = inputs[n:]
-	}
-	return nil
+	return flush()
 }
 
 var vkNames = map[string]uint16{
@@ -519,15 +552,13 @@ func shellOpen(target, params string) error {
 
 func platformOpenApp(app string) error {
 	// "notepad", "chrome" and full paths all resolve through the shell.
-	// A name with arguments ("code C:\\project") is split when the whole
-	// string is not an existing file.
-	if _, err := os.Stat(app); err != nil {
-		if exe, params, found := strings.Cut(app, " "); found && !strings.Contains(exe, " ") {
-			if err := shellOpen(exe, strings.TrimSpace(params)); err == nil {
-				return nil
-			}
-		}
+	exe, params := splitAppCommand(app)
+	err := shellOpen(exe, params)
+	if err == nil || exe == app {
+		return err
 	}
+	// Keep the old fallback for unusual executables that do not end in .exe:
+	// a no-argument path containing spaces may still be a real shell target.
 	return shellOpen(app, "")
 }
 
@@ -573,8 +604,18 @@ func platformScreenshot(maxWidth, quality int) (map[string]any, error) {
 	}
 	defer procDeleteObject.Call(bmp)
 	old, _, _ := procSelectObject.Call(memDC, bmp)
+	restoreBitmap := func() {
+		if old != 0 {
+			_, _, _ = procSelectObject.Call(memDC, old)
+			old = 0
+		}
+	}
 	// SRCCOPY | CAPTUREBLT: include layered windows.
 	r, _, _ := procBitBlt.Call(memDC, 0, 0, uintptr(w), uintptr(h), screenDC, 0, 0, 0x00CC0020|0x40000000)
+	// GetDIBits requires the bitmap not to be selected into a device context.
+	// Restore before every branch, including the BitBlt failure path, so the
+	// deferred DeleteObject can actually delete the bitmap.
+	restoreBitmap()
 	if r == 0 {
 		return nil, &backendError{outcomeUnknown, "screenshot_failed", "BitBlt failed"}
 	}
@@ -589,9 +630,6 @@ func platformScreenshot(maxWidth, quality int) (map[string]any, error) {
 	pixels := make([]byte, w*h*4)
 	lines, _, _ := procGetDIBits.Call(memDC, bmp, 0, uintptr(h),
 		uintptr(unsafe.Pointer(&pixels[0])), uintptr(unsafe.Pointer(&bmi[0])), 0)
-	if old != 0 {
-		_, _, _ = procSelectObject.Call(memDC, old)
-	}
 	if int(lines) != h {
 		return nil, &backendError{outcomeUnknown, "screenshot_failed",
 			fmt.Sprintf("GetDIBits returned %d of %d lines", lines, h)}

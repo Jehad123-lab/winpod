@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -56,6 +58,9 @@ func TestBackendRejectsBadArgs(t *testing.T) {
 		{"click", map[string]any{}},
 		{"type", map[string]any{}},
 		{"key", map[string]any{}},
+		{"scroll", map[string]any{"x": 1.0}},
+		{"scroll", map[string]any{"direction": "diagonal"}},
+		{"scroll", map[string]any{"x": -2.0, "y": -2.0}},
 		{"open_app", map[string]any{}},
 		{"open_url", map[string]any{"url": "file:///etc/passwd"}},
 		{"nonsense", nil},
@@ -66,6 +71,52 @@ func TestBackendRejectsBadArgs(t *testing.T) {
 		if !ok || be.Outcome != outcomeNotSent {
 			t.Errorf("%s %v: want not_sent backendError, got %v", c.action, c.args, err)
 		}
+	}
+}
+
+func TestPointInPrimaryScreen(t *testing.T) {
+	for _, c := range []struct {
+		x, y, w, h int
+		want       bool
+	}{
+		{0, 0, 1920, 1080, true},
+		{1919, 1079, 1920, 1080, true},
+		{1920, 0, 1920, 1080, false},
+		{0, 1080, 1920, 1080, false},
+		{-1, 0, 1920, 1080, false},
+		{10, 10, 0, 0, false},
+	} {
+		if got := pointInPrimaryScreen(c.x, c.y, c.w, c.h); got != c.want {
+			t.Errorf("pointInPrimaryScreen(%d,%d,%d,%d) = %v, want %v", c.x, c.y, c.w, c.h, got, c.want)
+		}
+	}
+}
+
+func TestSplitAppCommand(t *testing.T) {
+	for _, c := range []struct {
+		input, exe, params string
+	}{
+		{`notepad`, `notepad`, ``},
+		{`notepad document.exe`, `notepad`, `document.exe`},
+		{`chrome.exe --profile-directory=Default`, `chrome.exe`, `--profile-directory=Default`},
+		{`code C:\project`, `code`, `C:\project`},
+		{`C:\Program Files\App.exe /silent`, `C:\Program Files\App.exe`, `/silent`},
+		{`C:\exe\Program Files\App.exe /silent`, `C:\exe\Program Files\App.exe`, `/silent`},
+		{`.\my helper.exe /scan`, `.\my helper.exe`, `/scan`},
+		{`"C:\Program Files\App.exe" /silent`, `C:\Program Files\App.exe`, `/silent`},
+	} {
+		exe, params := splitAppCommand(c.input)
+		if exe != c.exe || params != c.params {
+			t.Errorf("splitAppCommand(%q) = %q, %q; want %q, %q", c.input, exe, params, c.exe, c.params)
+		}
+	}
+
+	existing := filepath.Join(t.TempDir(), "my app.exe")
+	if err := os.WriteFile(existing, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if exe, params := splitAppCommand(existing); exe != existing || params != "" {
+		t.Errorf("existing path = %q, %q; want %q, empty params", exe, params, existing)
 	}
 }
 

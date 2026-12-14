@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -51,6 +52,14 @@ type pcInfo struct {
 	CursorX    int
 	CursorY    int
 	Foreground *windowInfo
+}
+
+// pointInPrimaryScreen reports whether a zero-based coordinate is inside the
+// primary display. Input is restricted to that display because screenshots
+// cover only it; positive coordinates can otherwise land on an invisible
+// secondary monitor.
+func pointInPrimaryScreen(x, y, width, height int) bool {
+	return x >= 0 && y >= 0 && x < width && y < height
 }
 
 // lastAction is one delivered (or attempted) input, for pc_status. It never
@@ -285,25 +294,30 @@ func (a *App) dispatchBackend(ctx context.Context, action string, args map[strin
 		return res, summary, err
 	case "scroll":
 		x, y := argInt(args, "x", -1), argInt(args, "y", -1)
+		direction := strings.ToLower(strings.TrimSpace(argString(args, "direction")))
 		delta := argInt(args, "delta", 0)
+		summary := fmt.Sprintf("scroll %d", delta)
+		if x < -1 || y < -1 || (x < 0) != (y < 0) {
+			return nil, summary, notSent("invalid_argument", "pc_scroll needs both x and y, or neither, in screen pixels")
+		}
+		switch direction {
+		case "", "down", "up", "left", "right":
+		default:
+			return nil, summary, notSent("invalid_argument", "direction must be down, up, left or right")
+		}
 		if delta == 0 {
 			// Direction form: down scrolls content up (wheel towards user).
-			switch strings.ToLower(argString(args, "direction")) {
-			case "up":
+			switch direction {
+			case "up", "right":
 				delta = 3
-			case "left", "right":
-				delta = 3
-				if strings.ToLower(argString(args, "direction")) == "left" {
-					delta = -3
-				}
+			case "left":
+				delta = -3
 			default: // down
 				delta = -3
 			}
 		}
-		horizontal := argBool(args, "horizontal") ||
-			strings.EqualFold(argString(args, "direction"), "left") ||
-			strings.EqualFold(argString(args, "direction"), "right")
-		summary := fmt.Sprintf("scroll %d", delta)
+		horizontal := argBool(args, "horizontal") || direction == "left" || direction == "right"
+		summary = fmt.Sprintf("scroll %d", delta)
 		if err := a.guardDesktop(); err != nil {
 			return nil, summary, err
 		}
@@ -352,6 +366,51 @@ func (a *App) dispatchBackend(ctx context.Context, action string, args map[strin
 		return res, summary, err
 	}
 	return nil, "", notSent("unknown_action", "unknown action %q", action)
+}
+
+// splitAppCommand separates an executable from its arguments. Quoted paths are
+// honored. For unquoted paths, a path separator before the first space means a
+// space-containing full path is likely, so the first .exe boundary is preferred;
+// simple command names such as "notepad document.exe" still split at the first
+// space as users expect.
+func splitAppCommand(app string) (exe, params string) {
+	app = strings.TrimSpace(app)
+	if app == "" {
+		return "", ""
+	}
+	if app[0] == '"' {
+		if rel := strings.IndexByte(app[1:], '"'); rel >= 0 {
+			end := rel + 1 // absolute index of the closing quote
+			return app[1:end], strings.TrimSpace(app[end+1:])
+		}
+	}
+	if _, err := os.Stat(app); err == nil {
+		return app, ""
+	}
+	first, rest, hadSpace := strings.Cut(app, " ")
+	if !hadSpace {
+		return app, ""
+	}
+	rest = strings.TrimSpace(rest)
+	if strings.HasSuffix(strings.ToLower(first), ".exe") {
+		return first, rest
+	}
+	if strings.ContainsAny(first, `\/`) {
+		lower := strings.ToLower(app)
+		for start := 0; start < len(lower); {
+			idx := strings.Index(lower[start:], ".exe")
+			if idx < 0 {
+				break
+			}
+			idx += start
+			end := idx + len(".exe")
+			if end == len(app) || app[end] == ' ' || app[end] == '\t' {
+				return app[:end], strings.TrimSpace(app[end:])
+			}
+			start = end
+		}
+	}
+	return first, rest
 }
 
 func sameWindow(a, b *windowInfo) bool {
