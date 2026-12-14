@@ -352,7 +352,7 @@ func renderConsent(w http.ResponseWriter, status int, d consentData) {
 			}
 		}
 		b.WriteString(`<label for="pairing_code">Pairing code</label>
-<input type="text" id="pairing_code" name="pairing_code" inputmode="numeric" pattern="[0-9 ]*" maxlength="7" autocomplete="one-time-code" placeholder="000 000" required autofocus>
+<input type="password" id="pairing_code" name="pairing_code" inputmode="numeric" pattern="[0-9 ]*" maxlength="7" autocomplete="off" placeholder="000 000" required autofocus>
 <p class="hint">Enter the 6-digit code shown in the WinPod console window on the PC.</p>
 <button type="submit">Approve and connect</button>`)
 		if d.UserCode != "" {

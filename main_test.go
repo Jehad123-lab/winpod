@@ -57,6 +57,9 @@ func registerClient(t *testing.T, srv *httptest.Server, redirects ...string) str
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("register: status %d", resp.StatusCode)
 	}
+	if got := resp.Header.Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("register: Cache-Control %q, want no-store because the response can contain a client secret", got)
+	}
 	var out struct {
 		ClientID string `json:"client_id"`
 	}
@@ -144,10 +147,13 @@ func TestAuthorizeGetShowsPairingForm(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
-	for _, want := range []string{`name="pairing_code"`, "Test Client", `name="response_type" value="code"`, `value="state-xyz"`, `value="` + sha256B64(testVerifier) + `"`} {
+	for _, want := range []string{`name="pairing_code"`, `type="password" id="pairing_code"`, "Test Client", `name="response_type" value="code"`, `value="state-xyz"`, `value="` + sha256B64(testVerifier) + `"`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("consent page is missing %q", want)
 		}
+	}
+	if strings.Contains(page, `type="text" id="pairing_code"`) {
+		t.Error("pairing code is rendered as visible text")
 	}
 	if strings.Contains(page, testCode) {
 		t.Error("consent page must not reveal the pairing code")
@@ -340,6 +346,22 @@ func TestRegisterRejectsMalformedJSON(t *testing.T) {
 	}
 	if total, _ := countClients(app); total != 0 {
 		t.Fatalf("malformed registrations stored %d clients", total)
+	}
+}
+
+func TestRegisterIgnoresUnknownNumericMetadata(t *testing.T) {
+	app, _, srv := newTestApp(t)
+	body := `{"client_name":"Test Client","redirect_uris":["` + testRedirect + `"],"future_numeric_extension":1e999}`
+	resp, err := http.Post(srv.URL+"/oauth/register", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("registration with unknown numeric metadata: status %d, want 201", resp.StatusCode)
+	}
+	if total, _ := countClients(app); total != 1 {
+		t.Fatalf("registration with unknown numeric metadata stored %d clients, want 1", total)
 	}
 }
 

@@ -102,6 +102,7 @@ func (a *App) allowRegisterLocked(now time.Time) bool {
 // it, so a registration is worth nothing until it is paired, and unpaired
 // ones are capped.
 func (a *App) handleRegister(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method_not_allowed"})
 		return
@@ -113,6 +114,7 @@ func (a *App) handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	var body map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
 	if err := decoder.Decode(&body); err != nil || body == nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "registration body must be one JSON object"})
 		return
