@@ -303,6 +303,7 @@ func (w *tsWatchdog) runRecovery(ctx context.Context, needLogin, needRebind bool
 		rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		_, _ = w.rebind(rctx, "watchdog_offline")
 		cancel()
+		w.recheckSoon()
 	}
 	if restartReason != "" {
 		emit("Tailscale has been stuck offline (%s).", restartReason)
