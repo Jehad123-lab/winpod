@@ -100,20 +100,31 @@ func windowClassName(hwnd uintptr) string {
 	return syscall.UTF16ToString(buf[:int(n)])
 }
 
-// platformConsoleOwnerWindow resolves the visible top-level window that owns
+// platformConsoleWindowState resolves the visible top-level window that owns
 // this console. With the classic console host it is the console window itself.
 // With ConPTY it is normally the hosting terminal window; the pseudo window in
-// between is invisible and must not be used for visibility decisions.
-func platformConsoleOwnerWindow() uintptr {
+// between is invisible and must not be used for visibility decisions. Owner
+// traversal is optional for terminal hosts, so a pseudo-console whose owner
+// cannot be resolved is reported as unresolved and the desktop guard fails
+// closed instead of guessing from window titles.
+func platformConsoleWindowState() consoleWindowState {
 	hwnd, _, _ := procGetConsoleWindow.Call()
 	if hwnd == 0 {
-		return 0
+		return consoleWindowState{}
 	}
-	const gaRoot = 2
-	if root, _, _ := procGetAncestor.Call(hwnd, gaRoot); root != 0 {
-		return root
+	const gaRootOwner = 3
+	owner, _, _ := procGetAncestor.Call(hwnd, gaRootOwner)
+	if owner == 0 {
+		owner = hwnd
 	}
-	return hwnd
+	class := windowClassName(hwnd)
+	if canExcludeConsoleWindowClass(class) {
+		return consoleWindowState{Owner: hwnd}
+	}
+	if class == "PseudoConsoleWindow" && owner != hwnd {
+		return consoleWindowState{Owner: owner}
+	}
+	return consoleWindowState{Owner: hwnd, UnresolvedHost: true}
 }
 
 // platformExcludeConsoleFromCapture marks the console window — which shows

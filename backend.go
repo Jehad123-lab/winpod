@@ -72,6 +72,15 @@ func canExcludeConsoleWindowClass(class string) bool {
 	return class == "ConsoleWindowClass"
 }
 
+// consoleWindowState is the platform backend's best identification of the
+// visible window hosting the WinPod console. UnresolvedHost means the console
+// exists but its visible terminal cannot be identified, in which case the
+// desktop guard must fail closed rather than guess.
+type consoleWindowState struct {
+	Owner          uintptr
+	UnresolvedHost bool
+}
+
 // lastAction is one delivered (or attempted) input, for pc_status. It never
 // carries typed text, only its length.
 type lastAction struct {
@@ -154,8 +163,9 @@ var consoleCaptureExcluded atomic.Bool
 //     depth, so input can never be typed into the console either.
 //   - Fallback (exclusion unavailable): any visible, non-minimized
 //     WinPod console window refuses screenshot and input until the owner
-//     minimizes it.
-func checkDesktopGuard(info pcInfo, windows []windowInfo, captureExcluded bool, consoleWindow uintptr) error {
+//     minimizes it. If the hosting terminal cannot even be identified, the
+//     guard refuses instead of guessing.
+func checkDesktopGuard(info pcInfo, windows []windowInfo, captureExcluded bool, console consoleWindowState) error {
 	if info.Locked {
 		return notSent("device_locked", "the PC is locked; ask the user to unlock it")
 	}
@@ -163,10 +173,13 @@ func checkDesktopGuard(info pcInfo, windows []windowInfo, captureExcluded bool, 
 		if w == nil {
 			return false
 		}
-		return (consoleWindow != 0 && w.HWND == consoleWindow) || strings.HasPrefix(w.Title, consoleTitlePrefix)
+		return (console.Owner != 0 && w.HWND == console.Owner) || strings.HasPrefix(w.Title, consoleTitlePrefix)
 	}
 	if isConsole(info.Foreground) {
 		return notSent("protected_ui", "the WinPod console is in the foreground; it shows the pairing code and is never read or touched")
+	}
+	if console.UnresolvedHost {
+		return notSent("protected_ui", "the terminal hosting the WinPod console cannot be identified, so the pairing code cannot be protected; restart WinPod in the classic console host or a terminal that exposes its owner window")
 	}
 	if !captureExcluded {
 		for i := range windows {
@@ -187,7 +200,7 @@ func (a *App) guardDesktop() error {
 	if !excluded {
 		windows = platformListWindows()
 	}
-	return checkDesktopGuard(platformStatus(), windows, excluded, platformConsoleOwnerWindow())
+	return checkDesktopGuard(platformStatus(), windows, excluded, platformConsoleWindowState())
 }
 
 // callBackend runs one tool action against the local desktop. It replaces
