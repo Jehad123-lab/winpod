@@ -31,44 +31,43 @@ var (
 	shell32  = syscall.NewLazyDLL("shell32.dll")
 	ntdll    = syscall.NewLazyDLL("ntdll.dll")
 
-	procGetForegroundWindow    = user32.NewProc("GetForegroundWindow")
-	procGetWindowTextW         = user32.NewProc("GetWindowTextW")
-	procGetClassNameW          = user32.NewProc("GetClassNameW")
-	procGetWindowThreadPID     = user32.NewProc("GetWindowThreadProcessId")
-	procGetWindowRect          = user32.NewProc("GetWindowRect")
-	procGetAncestor            = user32.NewProc("GetAncestor")
-	procEnumWindows            = user32.NewProc("EnumWindows")
-	procIsWindowVisible        = user32.NewProc("IsWindowVisible")
-	procIsIconic               = user32.NewProc("IsIconic")
-	procSetWindowDisplayAff    = user32.NewProc("SetWindowDisplayAffinity")
-	procGetWindowDisplayAff    = user32.NewProc("GetWindowDisplayAffinity")
-	procGetSystemMetrics       = user32.NewProc("GetSystemMetrics")
-	procGetCursorPos           = user32.NewProc("GetCursorPos")
-	procSetCursorPos           = user32.NewProc("SetCursorPos")
-	procSendInput              = user32.NewProc("SendInput")
-	procGetDC                  = user32.NewProc("GetDC")
-	procReleaseDC              = user32.NewProc("ReleaseDC")
-	procOpenInputDesktop       = user32.NewProc("OpenInputDesktop")
-	procCloseDesktop           = user32.NewProc("CloseDesktop")
-	procGetUserObjectInfoW     = user32.NewProc("GetUserObjectInformationW")
-	procSetProcessDpiAwareCtx  = user32.NewProc("SetProcessDpiAwarenessContext")
-	procSetProcessDPIAware     = user32.NewProc("SetProcessDPIAware")
-	procCreateCompatibleDC     = gdi32.NewProc("CreateCompatibleDC")
-	procCreateCompatibleBitmap = gdi32.NewProc("CreateCompatibleBitmap")
-	procSelectObject           = gdi32.NewProc("SelectObject")
-	procBitBlt                 = gdi32.NewProc("BitBlt")
-	procStretchBlt             = gdi32.NewProc("StretchBlt")
-	procSetStretchBltMode      = gdi32.NewProc("SetStretchBltMode")
-	procGetDIBits              = gdi32.NewProc("GetDIBits")
-	procDeleteObject           = gdi32.NewProc("DeleteObject")
-	procDeleteDC               = gdi32.NewProc("DeleteDC")
-	procOpenProcess            = kernel32.NewProc("OpenProcess")
-	procCloseHandle            = kernel32.NewProc("CloseHandle")
-	procQueryFullProcessImage  = kernel32.NewProc("QueryFullProcessImageNameW")
-	procSetConsoleTitleW       = kernel32.NewProc("SetConsoleTitleW")
-	procGetConsoleWindow       = kernel32.NewProc("GetConsoleWindow")
-	procShellExecuteW          = shell32.NewProc("ShellExecuteW")
-	procRtlGetVersion          = ntdll.NewProc("RtlGetVersion")
+	procGetForegroundWindow   = user32.NewProc("GetForegroundWindow")
+	procGetWindowTextW        = user32.NewProc("GetWindowTextW")
+	procGetClassNameW         = user32.NewProc("GetClassNameW")
+	procGetWindowThreadPID    = user32.NewProc("GetWindowThreadProcessId")
+	procGetWindowRect         = user32.NewProc("GetWindowRect")
+	procGetAncestor           = user32.NewProc("GetAncestor")
+	procEnumWindows           = user32.NewProc("EnumWindows")
+	procIsWindowVisible       = user32.NewProc("IsWindowVisible")
+	procIsIconic              = user32.NewProc("IsIconic")
+	procSetWindowDisplayAff   = user32.NewProc("SetWindowDisplayAffinity")
+	procGetWindowDisplayAff   = user32.NewProc("GetWindowDisplayAffinity")
+	procGetSystemMetrics      = user32.NewProc("GetSystemMetrics")
+	procGetCursorPos          = user32.NewProc("GetCursorPos")
+	procSetCursorPos          = user32.NewProc("SetCursorPos")
+	procSendInput             = user32.NewProc("SendInput")
+	procGetDC                 = user32.NewProc("GetDC")
+	procReleaseDC             = user32.NewProc("ReleaseDC")
+	procOpenInputDesktop      = user32.NewProc("OpenInputDesktop")
+	procCloseDesktop          = user32.NewProc("CloseDesktop")
+	procGetUserObjectInfoW    = user32.NewProc("GetUserObjectInformationW")
+	procSetProcessDpiAwareCtx = user32.NewProc("SetProcessDpiAwarenessContext")
+	procSetProcessDPIAware    = user32.NewProc("SetProcessDPIAware")
+	procCreateCompatibleDC    = gdi32.NewProc("CreateCompatibleDC")
+	procSelectObject          = gdi32.NewProc("SelectObject")
+	procBitBlt                = gdi32.NewProc("BitBlt")
+	procStretchBlt            = gdi32.NewProc("StretchBlt")
+	procSetStretchBltMode     = gdi32.NewProc("SetStretchBltMode")
+	procCreateDIBSection      = gdi32.NewProc("CreateDIBSection")
+	procDeleteObject          = gdi32.NewProc("DeleteObject")
+	procDeleteDC              = gdi32.NewProc("DeleteDC")
+	procOpenProcess           = kernel32.NewProc("OpenProcess")
+	procCloseHandle           = kernel32.NewProc("CloseHandle")
+	procQueryFullProcessImage = kernel32.NewProc("QueryFullProcessImageNameW")
+	procSetConsoleTitleW      = kernel32.NewProc("SetConsoleTitleW")
+	procGetConsoleWindow      = kernel32.NewProc("GetConsoleWindow")
+	procShellExecuteW         = shell32.NewProc("ShellExecuteW")
+	procRtlGetVersion         = ntdll.NewProc("RtlGetVersion")
 )
 
 func init() {
@@ -653,9 +652,24 @@ func platformScreenshot(maxWidth, quality int) (map[string]any, error) {
 		return nil, &backendError{outcomeUnknown, "screenshot_failed", "CreateCompatibleDC failed"}
 	}
 	defer procDeleteDC.Call(memDC)
-	bmp, _, _ := procCreateCompatibleBitmap.Call(screenDC, uintptr(dw), uintptr(dh))
-	if bmp == 0 {
-		return nil, &backendError{outcomeUnknown, "screenshot_failed", "CreateCompatibleBitmap failed"}
+
+	// Capture into a DIB section rather than a device-dependent bitmap:
+	// BitBlt then writes into section memory the display driver itself mediates,
+	// and no GetDIBits copy into a caller-provided buffer is needed. That copy
+	// is not just overhead - VM display drivers (reproduced with the VirtualBox
+	// WDDM driver) silently fail GetDIBits when the target buffer sits high in
+	// the 64-bit address space, which Go heap allocations regularly do.
+	var bmi [40]byte // BITMAPINFOHEADER, top-down 32bpp
+	*(*uint32)(unsafe.Pointer(&bmi[0])) = 40
+	*(*int32)(unsafe.Pointer(&bmi[4])) = int32(dw)
+	*(*int32)(unsafe.Pointer(&bmi[8])) = int32(-dh)
+	*(*uint16)(unsafe.Pointer(&bmi[12])) = 1
+	*(*uint16)(unsafe.Pointer(&bmi[14])) = 32
+	var bits uintptr
+	bmp, _, _ := procCreateDIBSection.Call(memDC, uintptr(unsafe.Pointer(&bmi[0])), 0,
+		uintptr(unsafe.Pointer(&bits)), 0, 0)
+	if bmp == 0 || bits == 0 {
+		return nil, &backendError{outcomeUnknown, "screenshot_failed", "CreateDIBSection failed"}
 	}
 	defer procDeleteObject.Call(bmp)
 	old, _, _ := procSelectObject.Call(memDC, bmp)
@@ -682,29 +696,16 @@ func platformScreenshot(maxWidth, quality int) (map[string]any, error) {
 		}
 		r, _, _ = procStretchBlt.Call(memDC, 0, 0, uintptr(dw), uintptr(dh), screenDC, 0, 0, uintptr(w), uintptr(h), copyBits)
 	}
-	// GetDIBits requires the bitmap not to be selected into a device context.
-	// Restore before every branch, including the capture failure path, so the
-	// deferred DeleteObject can actually delete the bitmap.
+	// Restore the original bitmap before every branch, including the capture
+	// failure path, so the deferred DeleteObject can actually delete the bitmap.
 	restoreBitmap()
 	if r == 0 {
 		return nil, &backendError{outcomeUnknown, "screenshot_failed", "screen capture failed"}
 	}
 
-	// BITMAPINFOHEADER, top-down 32bpp.
-	var bmi [40]byte
-	*(*uint32)(unsafe.Pointer(&bmi[0])) = 40
-	*(*int32)(unsafe.Pointer(&bmi[4])) = int32(dw)
-	*(*int32)(unsafe.Pointer(&bmi[8])) = int32(-dh)
-	*(*uint16)(unsafe.Pointer(&bmi[12])) = 1
-	*(*uint16)(unsafe.Pointer(&bmi[14])) = 32
-	pixels := make([]byte, dw*dh*4)
-	lines, _, _ := procGetDIBits.Call(memDC, bmp, 0, uintptr(dh),
-		uintptr(unsafe.Pointer(&pixels[0])), uintptr(unsafe.Pointer(&bmi[0])), 0)
-	if int(lines) != dh {
-		return nil, &backendError{outcomeUnknown, "screenshot_failed",
-			fmt.Sprintf("GetDIBits returned %d of %d lines", lines, dh)}
-	}
-
+	// At 32bpp the rows are packed with no padding, so the section memory is
+	// exactly dw*dh*4 bytes of BGRA pixels in row order.
+	pixels := unsafe.Slice((*byte)(unsafe.Pointer(bits)), dw*dh*4)
 	img := image.NewRGBA(image.Rect(0, 0, dw, dh))
 	for i := 0; i < len(pixels); i += 4 {
 		img.Pix[i+0] = pixels[i+2] // BGR(A) -> RGB
