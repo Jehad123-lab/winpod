@@ -119,12 +119,20 @@ func platformConsoleWindowState() consoleWindowState {
 	if owner == 0 {
 		owner = hwnd
 	}
+	visibility := func(target uintptr) (bool, bool) {
+		visible, _, _ := procIsWindowVisible.Call(target)
+		minimized, _, _ := procIsIconic.Call(target)
+		return visible != 0, minimized != 0
+	}
 	class := windowClassName(hwnd)
 	if canExcludeConsoleWindowClass(class) {
-		return consoleWindowState{Owner: hwnd}
+		visible, minimized := visibility(hwnd)
+		return consoleWindowState{Owner: hwnd, Visible: visible, Minimized: minimized}
 	}
 	if class == "PseudoConsoleWindow" && owner != hwnd {
-		return consoleWindowState{Owner: owner}
+		if visible, minimized := visibility(owner); visible {
+			return consoleWindowState{Owner: owner, Visible: true, Minimized: minimized}
+		}
 	}
 	return consoleWindowState{Owner: hwnd, UnresolvedHost: true}
 }
@@ -651,6 +659,9 @@ func platformScreenshot(maxWidth, quality int) (map[string]any, error) {
 	}
 	defer procDeleteObject.Call(bmp)
 	old, _, _ := procSelectObject.Call(memDC, bmp)
+	if old == 0 {
+		return nil, &backendError{outcomeUnknown, "screenshot_failed", "SelectObject failed"}
+	}
 	restoreBitmap := func() {
 		if old != 0 {
 			_, _, _ = procSelectObject.Call(memDC, old)

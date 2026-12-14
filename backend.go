@@ -79,6 +79,8 @@ func canExcludeConsoleWindowClass(class string) bool {
 // desktop guard must fail closed rather than guess.
 type consoleWindowState struct {
 	Owner          uintptr
+	Visible        bool
+	Minimized      bool
 	UnresolvedHost bool
 }
 
@@ -223,6 +225,9 @@ func checkDesktopGuard(info pcInfo, windows []windowInfo, captureExcluded bool, 
 		return notSent("protected_ui", "the terminal hosting the WinPod console cannot be identified, so the pairing code cannot be protected; restart WinPod in the classic console host or a terminal that exposes its owner window")
 	}
 	if !captureExcluded {
+		if console.Owner != 0 && console.Visible && !console.Minimized {
+			return notSent("protected_ui", "the WinPod console is visible and this Windows version cannot exclude it from screen capture; ask the user to minimize it")
+		}
 		for i := range windows {
 			if !windows[i].Minimized && isConsole(&windows[i]) {
 				return notSent("protected_ui", "the WinPod console is visible and this Windows version cannot exclude it from screen capture; ask the user to minimize it")

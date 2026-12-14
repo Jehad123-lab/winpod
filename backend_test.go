@@ -200,7 +200,8 @@ func TestDesktopGuard(t *testing.T) {
 	terminalMinimized := terminal
 	terminalMinimized.Minimized = true
 	browser := windowInfo{Title: "Example - Browser", Process: "browser.exe"}
-	terminalState := consoleWindowState{Owner: 42}
+	terminalState := consoleWindowState{Owner: 42, Visible: true}
+	terminalMinimizedState := consoleWindowState{Owner: 42, Visible: true, Minimized: true}
 	unresolvedState := consoleWindowState{Owner: 99, UnresolvedHost: true}
 	cases := []struct {
 		name     string
@@ -218,7 +219,8 @@ func TestDesktopGuard(t *testing.T) {
 		{"console minimized, not excluded", pcInfo{Foreground: &browser}, []windowInfo{browser, minimized}, false, consoleWindowState{}, ""},
 		{"terminal foreground by hwnd, excluded", pcInfo{Foreground: &terminal}, nil, true, terminalState, "protected_ui"},
 		{"terminal visible by hwnd, not excluded", pcInfo{Foreground: &browser}, []windowInfo{browser, terminal}, false, terminalState, "protected_ui"},
-		{"terminal minimized by hwnd, not excluded", pcInfo{Foreground: &browser}, []windowInfo{browser, terminalMinimized}, false, terminalState, ""},
+		{"terminal minimized by hwnd, not excluded", pcInfo{Foreground: &browser}, []windowInfo{browser, terminalMinimized}, false, terminalMinimizedState, ""},
+		{"resolved terminal owner missing from enumeration", pcInfo{Foreground: &browser}, []windowInfo{browser}, false, terminalState, "protected_ui"},
 		{"unresolved terminal host, excluded", pcInfo{Foreground: &browser}, nil, true, unresolvedState, "protected_ui"},
 		{"unresolved terminal host, minimized guess", pcInfo{Foreground: &browser}, []windowInfo{browser, terminalMinimized}, false, unresolvedState, "protected_ui"},
 		{"no console window, not excluded", pcInfo{Foreground: &browser}, []windowInfo{browser}, false, consoleWindowState{}, ""},
