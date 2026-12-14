@@ -46,10 +46,16 @@ func (a *App) currentPairingCode() (string, error) {
 // is serialized with validation so a request approved just before the rotation
 // cannot leave the old code usable afterwards.
 func (a *App) rotatePairingCode(reason string) {
-	code := generatePairingCode()
 	a.pairingMu.Lock()
-	a.consumedPairing = ""
 	a.codeMu.Lock()
+	var code string
+	for {
+		code = generatePairingCode()
+		if code != a.codeValue && code != a.consumedPairing {
+			break
+		}
+	}
+	a.consumedPairing = ""
 	a.codeValue = code
 	a.codeMu.Unlock()
 	a.pairingMu.Unlock()
