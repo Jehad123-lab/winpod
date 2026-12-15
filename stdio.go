@@ -95,8 +95,9 @@ func stdioResponses(ctx context.Context, app *App, line []byte) []any {
 	// Tolerate a JSON-RPC batch even though current MCP removed batching;
 	// registries and older clients still occasionally send one. A valid batch
 	// is answered as one array frame, not as adjacent response objects.
-	if bytes.HasPrefix(line, []byte("[")) {
-		responses, asArray := handleRPCBatch(ctx, line, func(ctx context.Context, msg map[string]any) map[string]any {
+	trimmed := bytes.TrimSpace(line)
+	if bytes.HasPrefix(trimmed, []byte("[")) {
+		responses, asArray := handleRPCBatch(ctx, trimmed, func(ctx context.Context, msg map[string]any) map[string]any {
 			return stdioResponse(ctx, app, msg)
 		})
 		if len(responses) == 0 {
@@ -107,11 +108,11 @@ func stdioResponses(ctx context.Context, app *App, line []byte) []any {
 		}
 		return []any{responses}
 	}
-	if !json.Valid(line) {
+	if !json.Valid(trimmed) {
 		return []any{parseError()}
 	}
 	var msg map[string]any
-	if err := json.Unmarshal(line, &msg); err != nil || msg == nil {
+	if err := json.Unmarshal(trimmed, &msg); err != nil || msg == nil {
 		return []any{invalidRPCRequest(nil)}
 	}
 	if resp := stdioResponse(ctx, app, msg); resp != nil {

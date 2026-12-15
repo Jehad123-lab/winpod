@@ -29,7 +29,7 @@ func TestWantsStdio(t *testing.T) {
 func TestServeStdioBatchFraming(t *testing.T) {
 	app := newApp(t.TempDir())
 	in := strings.Join([]string{
-		`[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","id":2,"method":"ping"}]`,
+		`  [{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","id":2,"method":"ping"}]  `,
 		`{"jsonrpc":"2.0","method":"ping"}`,
 		`[{"jsonrpc":"2.0","method":"ping"}]`,
 		`[]`,
