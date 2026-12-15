@@ -25,10 +25,6 @@ func platformConsoleWindowState() consoleWindowState { return consoleWindowState
 // so there is nothing to exclude the console from.
 func platformExcludeConsoleFromCapture() bool { return true }
 
-func unsupported() error {
-	return notSent("unsupported", "WinPod desktop control needs Windows; this build is running on %s", runtime.GOOS)
-}
-
 func platformStatus() pcInfo {
 	host, _ := os.Hostname()
 	return pcInfo{Hostname: host, OSVersion: runtime.GOOS}

@@ -28,7 +28,7 @@ func (c *fakeClock) now() time.Time { return c.t }
 // test's control, served over a real HTTP listener.
 func newTestApp(t *testing.T) (*App, *fakeClock, *httptest.Server) {
 	t.Helper()
-	app := newApp(t.TempDir())
+	app := newTestOnlyApp(t)
 	clock := &fakeClock{t: time.Unix(1_800_000_000, 0)}
 	app.now = clock.now
 	app.pairingCode = func() (string, error) { return testCode, nil }
@@ -243,7 +243,7 @@ func TestAuthorizeRateLimit(t *testing.T) {
 
 func TestAuthorizeFailsClosedWithoutConsoleCode(t *testing.T) {
 	// No pairing code has been set on this App, as before main() rotates one in.
-	app := newApp(t.TempDir())
+	app := newTestOnlyApp(t)
 	srv := httptest.NewServer(app)
 	defer srv.Close()
 	clientID := registerClient(t, srv, testRedirect)
@@ -255,7 +255,7 @@ func TestAuthorizeFailsClosedWithoutConsoleCode(t *testing.T) {
 }
 
 func TestPairingCodeFromConsoleRotates(t *testing.T) {
-	app := newApp(t.TempDir())
+	app := newTestOnlyApp(t)
 	app.codeMu.Lock()
 	app.codeValue = "111111"
 	app.codeMu.Unlock()
@@ -746,7 +746,7 @@ func TestRegisterRejectsOversizedBody(t *testing.T) {
 }
 
 func TestHealthRequiresAuthForPCStatus(t *testing.T) {
-	app := newApp(t.TempDir())
+	app := newTestOnlyApp(t)
 	app.pairingCode = func() (string, error) { return testCode, nil }
 	srv := httptest.NewServer(app)
 	defer srv.Close()

@@ -98,6 +98,10 @@ type App struct {
 	lastMu      sync.Mutex
 	lastActions []lastAction
 
+	// desktop is the backend the tool dispatch layer drives: liveDesktopOps
+	// in production, a fake in tests (see fake_desktop_test.go).
+	desktop desktopOps
+
 	now func() time.Time
 
 	// Pairing attempts are limited globally, not per remote address: Funnel
@@ -157,6 +161,7 @@ func newApp(stateDir string) *App {
 		protectConsole:       true,
 		mode:                 modeFunnel,
 		registrationsPerHour: defaultRegistrationsPerHour,
+		desktop:              liveDesktopOps{},
 	}
 	a.pairingCode = a.currentPairingCode
 	a.lease = newScreenLease(func() time.Time { return a.now() })

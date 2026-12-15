@@ -69,7 +69,7 @@ func (zeroes) Read(p []byte) (int, error) {
 // again once a body has arrived: a tool call may take longer than a body may.
 func TestSlowBodyIsCutOffButSlowToolCallIsNot(t *testing.T) {
 	const bodyTimeout = 150 * time.Millisecond
-	app := newApp(t.TempDir())
+	app := newTestOnlyApp(t)
 	app.bodyTimeout = bodyTimeout
 	app.pairingCode = func() (string, error) { return testCode, nil }
 	srv := httptest.NewUnstartedServer(app)
@@ -285,7 +285,7 @@ func TestPairingLockoutSurvivesRestart(t *testing.T) {
 }
 
 func TestRestoredPairingStateIsBounded(t *testing.T) {
-	app := newApp(t.TempDir())
+	app := newTestOnlyApp(t)
 	now := time.Now()
 	app.mu.Lock()
 	defer app.mu.Unlock()

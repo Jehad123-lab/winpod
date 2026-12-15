@@ -6,7 +6,7 @@ import (
 )
 
 func TestInitializeNegotiatesSupportedProtocol(t *testing.T) {
-	app := newApp(t.TempDir())
+	app := newTestOnlyApp(t)
 	for _, requested := range []string{"1999-01-01", mcpProtocolVersion} {
 		resp := app.handleRPC(context.Background(), map[string]any{
 			"jsonrpc": "2.0", "id": requested, "method": "initialize",
@@ -24,7 +24,7 @@ func TestInitializeNegotiatesSupportedProtocol(t *testing.T) {
 }
 
 func TestRPCNotificationsAndEnvelopeValidation(t *testing.T) {
-	app := newApp(t.TempDir())
+	app := newTestOnlyApp(t)
 	if resp := app.handleRPC(context.Background(), map[string]any{"jsonrpc": "2.0", "method": "ping"}); resp != nil {
 		t.Fatalf("ping notification received a response: %v", resp)
 	}

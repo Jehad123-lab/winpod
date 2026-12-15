@@ -27,7 +27,7 @@ func TestWantsStdio(t *testing.T) {
 }
 
 func TestServeStdioBatchFraming(t *testing.T) {
-	app := newApp(t.TempDir())
+	app := newTestOnlyApp(t)
 	in := strings.Join([]string{
 		`  [{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","id":2,"method":"ping"}]  `,
 		`{"jsonrpc":"2.0","method":"ping"}`,
@@ -66,7 +66,7 @@ func TestServeStdioBatchFraming(t *testing.T) {
 }
 
 func TestServeStdioInitializeAndToolsList(t *testing.T) {
-	app := newApp(t.TempDir())
+	app := newTestOnlyApp(t)
 	in := strings.Join([]string{
 		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}`,
 		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,

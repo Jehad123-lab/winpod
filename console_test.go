@@ -27,7 +27,7 @@ func captureProcessOut(t *testing.T) *bytes.Buffer {
 
 func TestReadyBannerDoesNotPrintHiddenCode(t *testing.T) {
 	buf := captureProcessOut(t)
-	app := newApp(t.TempDir())
+	app := newTestOnlyApp(t)
 	app.rotatePairingCode("test")
 	code, err := app.currentPairingCode()
 	if err != nil {
@@ -61,7 +61,7 @@ func TestReadyBannerDoesNotPrintHiddenCode(t *testing.T) {
 // races, and a deadlock would simply never finish the test.
 func TestPairingConsoleConcurrentAccess(t *testing.T) {
 	captureProcessOut(t)
-	app := newApp(t.TempDir())
+	app := newTestOnlyApp(t)
 	app.rotatePairingCode("test")
 	var wg sync.WaitGroup
 	for i := 0; i < 30; i++ {
@@ -86,7 +86,7 @@ func TestHideReprintsLoginURLDuringSignin(t *testing.T) {
 	wipeConsoleScreen = func() bool { return true }
 	t.Cleanup(func() { wipeConsoleScreen = wipe })
 
-	app := newApp(t.TempDir())
+	app := newTestOnlyApp(t)
 	consolePairingVisible.Store(true)
 	app.hidePairingCode("display timeout")
 	out := buf.String()

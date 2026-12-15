@@ -53,7 +53,7 @@ func TestEmitWritesOneConsoleLine(t *testing.T) {
 // it, and the request path is not repeated in the log at all.
 func TestRemoteTextCannotForgeAConsoleLine(t *testing.T) {
 	done := captureOutput(t)
-	app := newApp(t.TempDir())
+	app := newTestOnlyApp(t)
 	srv := httptest.NewServer(app)
 	defer srv.Close()
 
