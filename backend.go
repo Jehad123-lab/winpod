@@ -218,7 +218,12 @@ func checkDesktopGuard(info pcInfo, windows []windowInfo, captureExcluded bool, 
 		}
 		return (console.Owner != 0 && w.HWND == console.Owner) || strings.HasPrefix(w.Title, consoleTitlePrefix)
 	}
-	if isConsole(info.Foreground) {
+	// A minimized console is exempt even when it is technically the
+	// foreground window: nothing of it is visible, input cannot reach it,
+	// and refusing here would deadlock remote control - only local user
+	// input could ever move focus elsewhere, while clicks on another
+	// window resolve the state immediately.
+	if isConsole(info.Foreground) && !info.Foreground.Minimized {
 		return notSent("protected_ui", "the WinPod console is in the foreground; it shows the pairing code and is never read or touched")
 	}
 	if console.UnresolvedHost {

@@ -214,6 +214,8 @@ func TestDesktopGuard(t *testing.T) {
 		{"locked", pcInfo{Locked: true}, nil, true, consoleWindowState{}, "device_locked"},
 		{"console foreground, excluded", pcInfo{Foreground: &console}, nil, true, consoleWindowState{}, "protected_ui"},
 		{"console foreground, not excluded", pcInfo{Foreground: &console}, []windowInfo{console}, false, consoleWindowState{}, "protected_ui"},
+		{"console foreground minimized, excluded", pcInfo{Foreground: &minimized}, nil, true, consoleWindowState{}, ""},
+		{"console foreground minimized, not excluded", pcInfo{Foreground: &minimized}, []windowInfo{minimized}, false, consoleWindowState{}, ""},
 		{"console visible in background, not excluded", pcInfo{Foreground: &browser}, []windowInfo{browser, console}, false, consoleWindowState{}, "protected_ui"},
 		{"console visible in background, excluded", pcInfo{Foreground: &browser}, []windowInfo{browser, console}, true, consoleWindowState{}, ""},
 		{"console minimized, not excluded", pcInfo{Foreground: &browser}, []windowInfo{browser, minimized}, false, consoleWindowState{}, ""},
