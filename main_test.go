@@ -147,7 +147,7 @@ func TestAuthorizeGetShowsPairingForm(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
-	for _, want := range []string{`name="pairing_code"`, `type="password" id="pairing_code"`, "Test Client", `name="response_type" value="code"`, `value="state-xyz"`, `value="` + sha256B64(testVerifier) + `"`} {
+	for _, want := range []string{`name="pairing_code"`, `type="password" id="pairing_code"`, `autocomplete="one-time-code"`, "Test Client", `name="response_type" value="code"`, `value="state-xyz"`, `value="` + sha256B64(testVerifier) + `"`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("consent page is missing %q", want)
 		}
