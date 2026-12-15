@@ -160,6 +160,11 @@ func (a *App) printReadyBanner() {
 	if a.publicBase != "" {
 		emit("MCP URL: %s/mcp", a.publicBase)
 	}
+	// The visible check and the print must be atomic with a hide: without the
+	// mutex an approval wipe could clear the screen and the flag in between,
+	// and this emit would then put the (possibly freshly rotated, still valid)
+	// code back on screen with the capture guard disabled.
+	pairingConsoleMu.Lock()
 	if consolePairingVisible.Load() {
 		if code, err := a.currentPairingCode(); err == nil {
 			emit("Pairing code: %s %s", code[:3], code[3:])
@@ -167,6 +172,7 @@ func (a *App) printReadyBanner() {
 	} else {
 		emit("Pairing code hidden. Type \"code\" to show it when pairing a client.")
 	}
+	pairingConsoleMu.Unlock()
 	emit("Keep this window open. Type \"help\" for commands (pause, revoke-all, code, ...).")
 	emit("")
 }
