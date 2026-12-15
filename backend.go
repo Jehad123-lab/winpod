@@ -208,7 +208,7 @@ var consoleCaptureExcluded atomic.Bool
 //     WinPod console window refuses screenshot and input until the owner
 //     minimizes it. If the hosting terminal cannot even be identified, the
 //     guard refuses instead of guessing.
-func checkDesktopGuard(info pcInfo, windows []windowInfo, captureExcluded bool, console consoleWindowState) error {
+func checkDesktopGuard(info pcInfo, windows []windowInfo, captureExcluded bool, console consoleWindowState, click *clickTarget) error {
 	if info.Locked {
 		return notSent("device_locked", "the PC is locked; ask the user to unlock it")
 	}
@@ -223,7 +223,14 @@ func checkDesktopGuard(info pcInfo, windows []windowInfo, captureExcluded bool, 
 	// and refusing here would deadlock remote control - only local user
 	// input could ever move focus elsewhere, while clicks on another
 	// window resolve the state immediately.
-	if isConsole(info.Foreground) && !info.Foreground.Minimized {
+	//
+	// A click outside the console's bounds is exempt for the same reason:
+	// it cannot type into, select in, or otherwise touch the console, but
+	// it does move focus to another window - which is exactly the action
+	// that resolves the foreground state. Keystrokes and clicks inside the
+	// console stay refused: the console accepts privileged control commands
+	// (unlock, revoke, quit), so input must never reach it.
+	if isConsole(info.Foreground) && !info.Foreground.Minimized && !clickOutsideWindow(info.Foreground, click) {
 		return notSent("protected_ui", "the WinPod console is in the foreground; it shows the pairing code and is never read or touched")
 	}
 	if console.UnresolvedHost {
@@ -242,16 +249,36 @@ func checkDesktopGuard(info pcInfo, windows []windowInfo, captureExcluded bool, 
 	return nil
 }
 
+// clickTarget is the screen point a mouse click is meant for. It matters
+// to the guard because a click outside the console window cannot reach the
+// console at all.
+type clickTarget struct{ x, y int }
+
+// clickOutsideWindow reports whether the intended click lands outside the
+// console window's rectangle. A nil click is not an escape: keyboard input
+// has no position and always reaches the focused window.
+func clickOutsideWindow(w *windowInfo, click *clickTarget) bool {
+	if click == nil || w == nil {
+		return false
+	}
+	l, t, r, b := w.Bounds[0], w.Bounds[1], w.Bounds[2], w.Bounds[3]
+	return !(click.x >= l && click.x < r && click.y >= t && click.y < b)
+}
+
 // guardDesktop applies checkDesktopGuard to the live desktop. The window
 // list is only enumerated when capture exclusion is unavailable, since
 // that is the only case that needs it.
 func (a *App) guardDesktop() error {
+	return a.guardDesktopClick(nil)
+}
+
+func (a *App) guardDesktopClick(click *clickTarget) error {
 	excluded := consoleCaptureExcluded.Load()
 	var windows []windowInfo
 	if !excluded {
 		windows = platformListWindows()
 	}
-	return checkDesktopGuard(platformStatus(), windows, excluded, platformConsoleWindowState())
+	return checkDesktopGuard(platformStatus(), windows, excluded, platformConsoleWindowState(), click)
 }
 
 // callBackend runs one tool action against the local desktop. It replaces
@@ -317,7 +344,7 @@ func (a *App) dispatchBackend(ctx context.Context, action string, args map[strin
 		if x < 0 || y < 0 {
 			return nil, summary, notSent("invalid_argument", "pc_click needs x and y in screen pixels")
 		}
-		if err := a.guardDesktop(); err != nil {
+		if err := a.guardDesktopClick(&clickTarget{x, y}); err != nil {
 			return nil, summary, err
 		}
 		if err := platformClick(x, y, button, double); err != nil {
