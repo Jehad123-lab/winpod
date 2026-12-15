@@ -208,7 +208,7 @@ var consoleCaptureExcluded atomic.Bool
 //     WinPod console window refuses screenshot and input until the owner
 //     minimizes it. If the hosting terminal cannot even be identified, the
 //     guard refuses instead of guessing.
-func checkDesktopGuard(info pcInfo, windows []windowInfo, captureExcluded bool, console consoleWindowState, click *clickTarget) error {
+func checkDesktopGuard(info pcInfo, windows []windowInfo, captureExcluded bool, console consoleWindowState, click *clickTarget, screenshot bool) error {
 	if info.Locked {
 		return notSent("device_locked", "the PC is locked; ask the user to unlock it")
 	}
@@ -236,7 +236,12 @@ func checkDesktopGuard(info pcInfo, windows []windowInfo, captureExcluded bool, 
 	if console.UnresolvedHost {
 		return notSent("protected_ui", "the terminal hosting the WinPod console cannot be identified, so the pairing code cannot be protected; restart WinPod in the classic console host or a terminal that exposes its owner window")
 	}
-	if !captureExcluded {
+	// The visibility fallback protects captures only. Input cannot leak the
+	// pairing code - it reaches the focused window, which the foreground
+	// refusal above already keeps away from the console - and allowing it is
+	// what lets the agent minimize a visible console itself instead of
+	// deadlocking remote control until the user intervenes.
+	if !captureExcluded && screenshot {
 		if console.Owner != 0 && console.Visible && !console.Minimized {
 			return notSent("protected_ui", "the WinPod console is visible and this Windows version cannot exclude it from screen capture; ask the user to minimize it")
 		}
@@ -269,16 +274,26 @@ func clickOutsideWindow(w *windowInfo, click *clickTarget) bool {
 // list is only enumerated when capture exclusion is unavailable, since
 // that is the only case that needs it.
 func (a *App) guardDesktop() error {
-	return a.guardDesktopClick(nil)
+	return a.guardDesktopInner(nil, false)
 }
 
 func (a *App) guardDesktopClick(click *clickTarget) error {
+	return a.guardDesktopInner(click, false)
+}
+
+// guardDesktopCapture is the capture-flavoured guard: unlike input, a
+// screenshot can leak the pairing code, so the visibility fallback applies.
+func (a *App) guardDesktopCapture() error {
+	return a.guardDesktopInner(nil, true)
+}
+
+func (a *App) guardDesktopInner(click *clickTarget, screenshot bool) error {
 	excluded := consoleCaptureExcluded.Load()
 	var windows []windowInfo
 	if !excluded {
 		windows = platformListWindows()
 	}
-	return checkDesktopGuard(platformStatus(), windows, excluded, platformConsoleWindowState(), click)
+	return checkDesktopGuard(platformStatus(), windows, excluded, platformConsoleWindowState(), click, screenshot)
 }
 
 // callBackend runs one tool action against the local desktop. It replaces
@@ -317,7 +332,7 @@ func (a *App) dispatchBackend(ctx context.Context, action string, args map[strin
 		res, err := a.backendStatus()
 		return res, "", err
 	case "screenshot":
-		shot, err := captureScreenshot(a.guardDesktop, argInt(args, "max_width", 1280), argInt(args, "quality", 75))
+		shot, err := captureScreenshot(a.guardDesktopCapture, argInt(args, "max_width", 1280), argInt(args, "quality", 75))
 		if err != nil {
 			return nil, "", err
 		}

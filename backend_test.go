@@ -211,31 +211,35 @@ func TestDesktopGuard(t *testing.T) {
 		excluded bool
 		console  consoleWindowState
 		click    *clickTarget
+		shot    bool
 		wantCode string // "" means allowed
 	}{
-		{"locked", pcInfo{Locked: true}, nil, true, consoleWindowState{}, nil, "device_locked"},
-		{"console foreground, excluded", pcInfo{Foreground: &console}, nil, true, consoleWindowState{}, nil, "protected_ui"},
-		{"console foreground, not excluded", pcInfo{Foreground: &console}, []windowInfo{console}, false, consoleWindowState{}, nil, "protected_ui"},
-		{"console foreground, click inside console", pcInfo{Foreground: &boundedConsole}, nil, true, consoleWindowState{}, &clickTarget{200, 200}, "protected_ui"},
-		{"console foreground, click outside console", pcInfo{Foreground: &boundedConsole}, nil, true, consoleWindowState{}, &clickTarget{20, 20}, ""},
-		{"console foreground, click on edge inside bounds", pcInfo{Foreground: &boundedConsole}, nil, true, consoleWindowState{}, &clickTarget{100, 100}, "protected_ui"},
-		{"console foreground, keyboard input has no escape", pcInfo{Foreground: &boundedConsole}, nil, true, consoleWindowState{}, nil, "protected_ui"},
-		{"console foreground minimized, excluded", pcInfo{Foreground: &minimized}, nil, true, consoleWindowState{}, nil, ""},
-		{"console foreground minimized, not excluded", pcInfo{Foreground: &minimized}, []windowInfo{minimized}, false, consoleWindowState{}, nil, ""},
-		{"console visible in background, not excluded", pcInfo{Foreground: &browser}, []windowInfo{browser, console}, false, consoleWindowState{}, nil, "protected_ui"},
-		{"console visible in background, excluded", pcInfo{Foreground: &browser}, []windowInfo{browser, console}, true, consoleWindowState{}, nil, ""},
-		{"console minimized, not excluded", pcInfo{Foreground: &browser}, []windowInfo{browser, minimized}, false, consoleWindowState{}, nil, ""},
-		{"terminal foreground by hwnd, excluded", pcInfo{Foreground: &terminal}, nil, true, terminalState, nil, "protected_ui"},
-		{"terminal visible by hwnd, not excluded", pcInfo{Foreground: &browser}, []windowInfo{browser, terminal}, false, terminalState, nil, "protected_ui"},
-		{"terminal minimized by hwnd, not excluded", pcInfo{Foreground: &browser}, []windowInfo{browser, terminalMinimized}, false, terminalMinimizedState, nil, ""},
-		{"resolved terminal owner missing from enumeration", pcInfo{Foreground: &browser}, []windowInfo{browser}, false, terminalState, nil, "protected_ui"},
-		{"unresolved terminal host, excluded", pcInfo{Foreground: &browser}, nil, true, unresolvedState, nil, "protected_ui"},
-		{"unresolved terminal host, minimized guess", pcInfo{Foreground: &browser}, []windowInfo{browser, terminalMinimized}, false, unresolvedState, nil, "protected_ui"},
-		{"no console window, not excluded", pcInfo{Foreground: &browser}, []windowInfo{browser}, false, consoleWindowState{}, nil, ""},
-		{"nothing foreground, excluded", pcInfo{}, nil, true, consoleWindowState{}, nil, ""},
+		{"locked", pcInfo{Locked: true}, nil, true, consoleWindowState{}, nil, false, "device_locked"},
+		{"console foreground, excluded", pcInfo{Foreground: &console}, nil, true, consoleWindowState{}, nil, false, "protected_ui"},
+		{"console foreground, not excluded", pcInfo{Foreground: &console}, []windowInfo{console}, false, consoleWindowState{}, nil, false, "protected_ui"},
+		{"console foreground, click inside console", pcInfo{Foreground: &boundedConsole}, nil, true, consoleWindowState{}, &clickTarget{200, 200}, false, "protected_ui"},
+		{"console foreground, click outside console", pcInfo{Foreground: &boundedConsole}, nil, true, consoleWindowState{}, &clickTarget{20, 20}, false, ""},
+		{"console foreground, click on edge inside bounds", pcInfo{Foreground: &boundedConsole}, nil, true, consoleWindowState{}, &clickTarget{100, 100}, false, "protected_ui"},
+		{"console foreground, keyboard input has no escape", pcInfo{Foreground: &boundedConsole}, nil, true, consoleWindowState{}, nil, false, "protected_ui"},
+		{"console foreground minimized, excluded", pcInfo{Foreground: &minimized}, nil, true, consoleWindowState{}, nil, false, ""},
+		{"console foreground minimized, not excluded", pcInfo{Foreground: &minimized}, []windowInfo{minimized}, false, consoleWindowState{}, nil, false, ""},
+		{"console visible in background, input allowed", pcInfo{Foreground: &browser}, []windowInfo{browser, console}, false, consoleWindowState{}, nil, false, ""},
+		{"console visible in background, capture refused", pcInfo{Foreground: &browser}, []windowInfo{browser, console}, false, consoleWindowState{}, nil, true, "protected_ui"},
+		{"console visible in background, excluded", pcInfo{Foreground: &browser}, []windowInfo{browser, console}, true, consoleWindowState{}, nil, false, ""},
+		{"console minimized, not excluded", pcInfo{Foreground: &browser}, []windowInfo{browser, minimized}, false, consoleWindowState{}, nil, false, ""},
+		{"terminal foreground by hwnd, excluded", pcInfo{Foreground: &terminal}, nil, true, terminalState, nil, false, "protected_ui"},
+		{"terminal visible by hwnd, input allowed", pcInfo{Foreground: &browser}, []windowInfo{browser, terminal}, false, terminalState, nil, false, ""},
+		{"terminal visible by hwnd, capture refused", pcInfo{Foreground: &browser}, []windowInfo{browser, terminal}, false, terminalState, nil, true, "protected_ui"},
+		{"terminal minimized by hwnd, not excluded", pcInfo{Foreground: &browser}, []windowInfo{browser, terminalMinimized}, false, terminalMinimizedState, nil, false, ""},
+		{"resolved terminal owner missing, input allowed", pcInfo{Foreground: &browser}, []windowInfo{browser}, false, terminalState, nil, false, ""},
+		{"resolved terminal owner missing, capture refused", pcInfo{Foreground: &browser}, []windowInfo{browser}, false, terminalState, nil, true, "protected_ui"},
+		{"unresolved terminal host, excluded", pcInfo{Foreground: &browser}, nil, true, unresolvedState, nil, false, "protected_ui"},
+		{"unresolved terminal host, minimized guess", pcInfo{Foreground: &browser}, []windowInfo{browser, terminalMinimized}, false, unresolvedState, nil, false, "protected_ui"},
+		{"no console window, not excluded", pcInfo{Foreground: &browser}, []windowInfo{browser}, false, consoleWindowState{}, nil, false, ""},
+		{"nothing foreground, excluded", pcInfo{}, nil, true, consoleWindowState{}, nil, false, ""},
 	}
 	for _, c := range cases {
-		err := checkDesktopGuard(c.info, c.windows, c.excluded, c.console, c.click)
+		err := checkDesktopGuard(c.info, c.windows, c.excluded, c.console, c.click, c.shot)
 		if c.wantCode == "" {
 			if err != nil {
 				t.Errorf("%s: want allowed, got %v", c.name, err)
