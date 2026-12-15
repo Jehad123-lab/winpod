@@ -323,7 +323,7 @@ func main() {
 	// exists that could screenshot the code - so it is safe and necessary to
 	// show it. With clients already paired, showing it would hand a read-only
 	// client the elevation secret on every restart.
-	if app.controlStatus().RegisteredCount == 0 {
+	if app.controlStatus().ClientCount == 0 {
 		app.revealPairingCode()
 	}
 	go app.serveConsole()

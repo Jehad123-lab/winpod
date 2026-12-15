@@ -97,9 +97,12 @@ func (a *App) revealPairingCode() {
 	if err != nil {
 		return
 	}
+	// Mark the code as exposed before printing it. A read-only client polling
+	// screenshots must never be able to slip into the gap between the secret
+	// reaching the screen and the guard learning that it is there.
+	consolePairingVisible.Store(true)
 	emit("Pairing code: %s %s", code[:3], code[3:])
 	emit("Enter it only on the WinPod consent page when pairing a client. Never send it to the agent.")
-	consolePairingVisible.Store(true)
 	pairingHide.Lock()
 	pairingHide.gen++
 	gen := pairingHide.gen
