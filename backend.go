@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +29,14 @@ type backendError struct {
 }
 
 func (e *backendError) Error() string { return e.Msg }
+
+// unsupported is the desktop-stub rejection every non-Windows backend
+// returns. It lives in shared code (not backend_other.go) because the
+// test seam's fake desktop mimics the stub on every platform, so the
+// symbol must compile into Windows test binaries too.
+func unsupported() error {
+	return notSent("unsupported", "WinPod desktop control needs Windows; this build is running on %s", runtime.GOOS)
+}
 
 func notSent(code, format string, args ...any) *backendError {
 	return &backendError{outcomeNotSent, code, fmt.Sprintf(format, args...)}
