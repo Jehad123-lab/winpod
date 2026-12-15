@@ -280,28 +280,24 @@ func (a *App) serveMCPPost(w http.ResponseWriter, r *http.Request, caller rpcCal
 	ctx := withCaller(r.Context(), caller)
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) > 0 && trimmed[0] == '[' {
-		var batch []map[string]any
-		if err := json.Unmarshal(trimmed, &batch); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"jsonrpc": "2.0", "id": nil, "error": map[string]any{"code": -32700, "message": err.Error()}})
-			return
-		}
-		var resps []map[string]any
-		for _, item := range batch {
-			if resp := a.handleRPC(ctx, item); resp != nil {
-				resps = append(resps, resp)
-			}
-		}
-		if len(resps) == 0 {
+		responses, asArray := handleRPCBatch(ctx, trimmed, a.handleRPC)
+		if len(responses) == 0 {
 			setCORS(w)
 			w.WriteHeader(http.StatusAccepted)
+		} else if !asArray {
+			writeJSON(w, http.StatusBadRequest, responses[0])
 		} else {
-			writeJSON(w, http.StatusOK, resps)
+			writeJSON(w, http.StatusOK, responses)
 		}
 		return
 	}
+	if !json.Valid(trimmed) {
+		writeJSON(w, http.StatusBadRequest, parseError())
+		return
+	}
 	var single map[string]any
-	if err := json.Unmarshal(trimmed, &single); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"jsonrpc": "2.0", "id": nil, "error": map[string]any{"code": -32700, "message": err.Error()}})
+	if err := json.Unmarshal(trimmed, &single); err != nil || single == nil {
+		writeJSON(w, http.StatusBadRequest, invalidRPCRequest(nil))
 		return
 	}
 	resp := a.handleRPC(ctx, single)

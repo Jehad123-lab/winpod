@@ -26,6 +26,45 @@ func TestWantsStdio(t *testing.T) {
 	}
 }
 
+func TestServeStdioBatchFraming(t *testing.T) {
+	app := newApp(t.TempDir())
+	in := strings.Join([]string{
+		`  [{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","id":2,"method":"ping"}]  `,
+		`{"jsonrpc":"2.0","method":"ping"}`,
+		`[{"jsonrpc":"2.0","method":"ping"}]`,
+		`[]`,
+		`1`,
+		``,
+	}, "\n")
+	var out bytes.Buffer
+	if err := serveStdio(context.Background(), strings.NewReader(in), &out, app); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("want a batch array plus two invalid-request objects, got %d lines: %s", len(lines), out.String())
+	}
+	var batch []map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &batch); err != nil || len(batch) != 2 {
+		t.Fatalf("batch response is not one array of two responses: %s (err=%v)", lines[0], err)
+	}
+	for i, id := range []float64{1, 2} {
+		if batch[i]["id"] != id {
+			t.Errorf("batch response %d id = %v, want %v", i, batch[i]["id"], id)
+		}
+	}
+	for i, line := range lines[1:] {
+		var resp map[string]any
+		if err := json.Unmarshal([]byte(line), &resp); err != nil {
+			t.Fatalf("single response %d is not an object: %q", i, line)
+		}
+		errObj, _ := resp["error"].(map[string]any)
+		if errObj["code"] != float64(-32600) {
+			t.Errorf("single response %d = %v, want invalid request", i, resp)
+		}
+	}
+}
+
 func TestServeStdioInitializeAndToolsList(t *testing.T) {
 	app := newApp(t.TempDir())
 	in := strings.Join([]string{
