@@ -139,7 +139,9 @@ func TestDeviceLimitsAndDecisions(t *testing.T) {
 	verifyDevice(t, s, form, false, 503)
 	deviceError(t, s, poll, "temporarily_unavailable")
 	a.setPaused(false)
-	if !strings.Contains(verifyDevice(t, s, form, false, 200), scopeFull) {
+	// normalizeScope keeps the canonical minimal form: pc:control already
+	// implies reading, so the stored and displayed scope is pc:control.
+	if !strings.Contains(verifyDevice(t, s, form, false, 200), scopeControl) {
 		t.Fatal("control scope missing")
 	}
 	form.Set("deny", "1")
@@ -248,4 +250,32 @@ func TestDeviceRetryReplacesIntoFullTable(t *testing.T) {
 	if len(a.devices) != maxDeviceGrants {
 		t.Fatalf("table after replacement = %d, want unchanged %d", len(a.devices), maxDeviceGrants)
 	}
+}
+
+// The device flow must accept the fine-grained capability scopes exactly
+// like the browser authorize flow: a headless client asking for pc:input
+// is making a legitimate narrower request, not an invalid one.
+func TestDeviceFlowGranularScope(t *testing.T) {
+	a, clock, s := newTestApp(t)
+	_ = a
+	_ = clock
+	c := deviceClient(t, s, "none")
+	poll, form := deviceRequest(t, s, url.Values{"client_id": {c.ClientID}, "scope": {"pc:input pc:screen"}}, 200)
+
+	// Unknown scopes are still rejected rather than silently widened.
+	r, err := http.PostForm(s.URL+"/oauth/device", url.Values{"client_id": {c.ClientID}, "scope": {"pc:input bogus:scope"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Body.Close()
+	if r.StatusCode != 400 {
+		t.Fatalf("unknown device scope accepted: %d", r.StatusCode)
+	}
+
+	page := verifyDevice(t, s, form, false, 200)
+	if !strings.Contains(page, "type, click") || !strings.Contains(page, "see the screen") {
+		t.Fatalf("verify page does not describe the granular grant:\n%s", page)
+	}
+
+	_ = poll // polling before approval is covered in the main device test
 }

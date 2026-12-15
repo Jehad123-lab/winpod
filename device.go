@@ -69,16 +69,22 @@ func (a *App) handleDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, secret, sent := clientCredentials(r, form)
+	// The device flow keeps its conservative legacy default - a request
+	// naming no scope is read-only - but otherwise accepts the same scope
+	// vocabulary as the browser flow, including the fine-grained capability
+	// scopes. Unknown values are rejected rather than silently dropped:
+	// a client that thinks it is narrowing its grant must not end up
+	// holding a wider one because of a typo.
 	scope := scopeRead
-	for _, s := range strings.Fields(form.Get("scope")) {
-		switch s {
-		case scopeRead:
-		case scopeControl:
-			scope = scopeFull
-		default:
-			oauthError(w, 400, "invalid_scope", "")
-			return
+	if raw := strings.TrimSpace(form.Get("scope")); raw != "" {
+		order := scopeOrder()
+		for _, s := range strings.Fields(raw) {
+			if _, known := order[s]; !known {
+				oauthError(w, 400, "invalid_scope", "")
+				return
+			}
 		}
+		scope = normalizeScope(raw)
 	}
 	a.mu.Lock()
 	if a.isPaused() {
