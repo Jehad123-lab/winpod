@@ -59,6 +59,7 @@ var (
 	procStretchBlt            = gdi32.NewProc("StretchBlt")
 	procSetStretchBltMode     = gdi32.NewProc("SetStretchBltMode")
 	procCreateDIBSection      = gdi32.NewProc("CreateDIBSection")
+	procGdiFlush              = gdi32.NewProc("GdiFlush")
 	procDeleteObject          = gdi32.NewProc("DeleteObject")
 	procDeleteDC              = gdi32.NewProc("DeleteDC")
 	procOpenProcess           = kernel32.NewProc("OpenProcess")
@@ -696,10 +697,14 @@ func platformScreenshot(maxWidth, quality int) (map[string]any, error) {
 		}
 		r, _, _ = procStretchBlt.Call(memDC, 0, 0, uintptr(dw), uintptr(dh), screenDC, 0, 0, uintptr(w), uintptr(h), copyBits)
 	}
+	// BitBlt and StretchBlt can be batched. Flush before reading the DIB memory
+	// directly, and use the flush result because errors from a batch flushed
+	// incidentally by another GDI call would not be reported.
+	flushed, _, _ := procGdiFlush.Call()
 	// Restore the original bitmap before every branch, including the capture
 	// failure path, so the deferred DeleteObject can actually delete the bitmap.
 	restoreBitmap()
-	if r == 0 {
+	if r == 0 || flushed == 0 {
 		return nil, &backendError{outcomeUnknown, "screenshot_failed", "screen capture failed"}
 	}
 
