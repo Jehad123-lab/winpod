@@ -56,6 +56,11 @@ func (a *App) currentPairingCode() (string, error) {
 // state that matters, not the window state alone.
 var consolePairingVisible atomic.Bool
 
+// pairingConsoleMu serializes reveal and wipe operations themselves. Without
+// it an approval wipe could interleave with an owner-initiated reveal and
+// clear the visible flag before the reveal finished printing the secret.
+var pairingConsoleMu sync.Mutex
+
 // pairingHide serializes the auto-hide timer: every reveal starts a new
 // generation, and a timer fires only if no newer reveal or hide happened.
 var pairingHide struct {
@@ -93,6 +98,9 @@ func (a *App) rotatePairingCode(reason string) {
 // auto-hide timer. While it is on screen, consolePairingVisible makes the
 // capture guard refuse screenshots of the visible console.
 func (a *App) revealPairingCode() {
+	pairingConsoleMu.Lock()
+	defer pairingConsoleMu.Unlock()
+
 	code, err := a.currentPairingCode()
 	if err != nil {
 		return
@@ -123,6 +131,11 @@ func (a *App) revealPairingCode() {
 // the visible flag stays set, so the capture guard keeps refusing instead
 // of trusting a screen that still shows the code.
 func (a *App) hidePairingCode(reason string) {
+	if !consolePairingVisible.Load() {
+		return
+	}
+	pairingConsoleMu.Lock()
+	defer pairingConsoleMu.Unlock()
 	if !consolePairingVisible.Load() {
 		return
 	}
