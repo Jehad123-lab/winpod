@@ -14,7 +14,7 @@ var errorHints = map[string]string{
 	"app_not_found":      "Check the app name, or pass a full path to the .exe. pc_list_windows shows what is already open.",
 	"invalid_argument":   "Fix the arguments named in the error and retry; nothing was sent.",
 	"insufficient_scope": "Nothing was sent. This connection can only read. To control the PC, the user has to remove the WinPod server from this client, add it again and approve it with the pc:control scope.",
-	"protected_ui":       "The WinPod console is in the foreground and is never read or touched (it shows the pairing code). Click another window first - clicks outside the console are allowed - or ask the user to minimize it.",
+	"protected_ui":       "The WinPod console is protected: it accepts privileged control commands and may show the pairing code. While it is in the foreground, click another window first - clicks outside the console are allowed - or ask the user to minimize it. While it is only visible with the code shown, wait for the code to hide or minimize the console.",
 	"paused":             "WinPod is paused on the PC. Ask the user to type \"resume\" in the WinPod console window.",
 	"unsupported":        "This WinPod build is not running on Windows, so it cannot drive a desktop.",
 	"input_failed":       "The input may not have been delivered. Check pc_screenshot and pc_status.last_actions before retrying.",

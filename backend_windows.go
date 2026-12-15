@@ -67,6 +67,11 @@ var (
 	procQueryFullProcessImage = kernel32.NewProc("QueryFullProcessImageNameW")
 	procSetConsoleTitleW      = kernel32.NewProc("SetConsoleTitleW")
 	procGetConsoleWindow      = kernel32.NewProc("GetConsoleWindow")
+	procGetStdHandle          = kernel32.NewProc("GetStdHandle")
+	procGetConsoleScreenBuf   = kernel32.NewProc("GetConsoleScreenBufferInfo")
+	procFillConsoleChar       = kernel32.NewProc("FillConsoleOutputCharacterW")
+	procFillConsoleAttr       = kernel32.NewProc("FillConsoleOutputAttribute")
+	procSetConsoleCursorPos   = kernel32.NewProc("SetConsoleCursorPosition")
 	procShellExecuteW         = shell32.NewProc("ShellExecuteW")
 	procRtlGetVersion         = ntdll.NewProc("RtlGetVersion")
 )
@@ -85,6 +90,52 @@ func platformSetConsoleTitle(title string) {
 	if err == nil {
 		_, _, _ = procSetConsoleTitleW.Call(uintptr(unsafe.Pointer(p)))
 	}
+}
+
+// consoleScreenBufferInfo mirrors CONSOLE_SCREEN_BUFFER_INFO: two COORDs,
+// the attributes word, the SMALL_RECT window, and the maximum size COORD.
+type consoleScreenBufferInfo struct {
+	SizeX, SizeY     int16
+	CursorX, CursorY int16
+	Attributes       uint16
+	WindowLeft       int16
+	WindowTop        int16
+	WindowRight      int16
+	WindowBottom     int16
+	MaxX, MaxY       int16
+}
+
+// platformClearConsole wipes the entire console scrollback buffer, not just
+// the visible viewport, and homes the cursor. This is what cls does, and it
+// is the only way to make a printed pairing code unreachable by scrolling.
+// Returns false when stdout is not a console (redirected, or the host does
+// not support buffer operations) so the caller can stay in the conservative
+// state instead of trusting a screen that still shows the code.
+func platformClearConsole() bool {
+	const stdOutputHandle = ^uintptr(10) // (DWORD)-11
+	h, _, _ := procGetStdHandle.Call(stdOutputHandle)
+	if h == 0 || h == ^uintptr(0) {
+		return false
+	}
+	var info consoleScreenBufferInfo
+	if r, _, _ := procGetConsoleScreenBuf.Call(h, uintptr(unsafe.Pointer(&info))); r == 0 {
+		return false
+	}
+	count := uint32(int32(info.SizeX) * int32(info.SizeY))
+	if count == 0 {
+		return false
+	}
+	var written uint32
+	// coord {0,0} as a single uintptr: X in the low word, Y in the high word.
+	home := uintptr(0)
+	if r, _, _ := procFillConsoleChar.Call(h, uintptr(' '), uintptr(count), home, uintptr(unsafe.Pointer(&written))); r == 0 {
+		return false
+	}
+	if r, _, _ := procFillConsoleAttr.Call(h, uintptr(info.Attributes), uintptr(count), home, uintptr(unsafe.Pointer(&written))); r == 0 {
+		return false
+	}
+	r, _, _ := procSetConsoleCursorPos.Call(h, home)
+	return r != 0
 }
 
 // wdaExcludeFromCapture is WDA_EXCLUDEFROMCAPTURE: the window stays fully
@@ -137,13 +188,13 @@ func platformConsoleWindowState() consoleWindowState {
 	return consoleWindowState{Owner: hwnd, UnresolvedHost: true}
 }
 
-// platformExcludeConsoleFromCapture marks the console window — which shows
-// the pairing code — as excluded from screen capture, and reports whether
-// the exclusion is in effect (verified by reading the affinity back, so a
-// silent no-op is not mistaken for protection). A visible background
-// console would otherwise be captured by BitBlt and could leak the pairing
-// code to a pc:read client. On failure the caller warns the owner and
-// checkDesktopGuard falls back to refusing while the console is visible.
+// platformExcludeConsoleFromCapture marks the console window - which can
+// show the pairing code - as excluded from screen capture, and reports
+// whether the exclusion is in effect (verified by reading the affinity
+// back, so a silent no-op is not mistaken for protection). A visible
+// background console would otherwise be captured by BitBlt and could leak
+// the pairing code to a pc:read client. On failure the caller warns the
+// owner and checkDesktopGuard refuses captures while the code is visible.
 func platformExcludeConsoleFromCapture() bool {
 	hwnd, _, _ := procGetConsoleWindow.Call()
 	if hwnd == 0 {

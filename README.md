@@ -102,16 +102,15 @@ contract as DroidPod.
 - **Locked screen = no control.** WinPod cannot unlock Windows, drive the
   lock screen, or click through UAC secure-desktop prompts. It reports
   `device_locked` instead.
-- **The console is protected.** The WinPod window shows the pairing code,
-  so at startup it is excluded from screen capture
-  (`SetWindowDisplayAffinity` with `WDA_EXCLUDEFROMCAPTURE`, Windows 10
-  version 2004+): it stays visible to you but renders black in
-  `pc_screenshot`, even sitting visible in the background. As defense in
-  depth, screenshot and input tools still refuse (`protected_ui`) while
-  the window is in the foreground. On older Windows versions or terminal
-  hosts where capture exclusion is unavailable, WinPod prints a warning
-  at startup and instead refuses screenshots and input whenever the
-  console is visible and not minimized - minimize it after pairing there.
+- **The console is protected.** The pairing code is not kept on screen:
+  it is shown only when needed for pairing and is wiped after use or a
+  short timeout. While it is shown, screenshots refuse (`protected_ui`)
+  if the console window is visible. Input always refuses while the
+  console is in the foreground because the console accepts privileged
+  control commands; clicks outside the console remain allowed so focus
+  can be moved away. WinPod also attempts `WDA_EXCLUDEFROMCAPTURE` as
+  extra hardening, but terminal/console-host ownership can make that
+  unavailable, so keeping the code hidden is the primary protection.
 - **Must stay running and logged in.** No Windows service, no auto-start
   (add a shortcut to `shell:startup` if you want it at sign-in). Sleep /
   hibernate pauses reachability until the PC wakes.
@@ -188,13 +187,15 @@ binary for registry introspection (Glama); desktop tools report
 - Tokens are stored hashed; the pairing code rotates every run and after
   every successful pairing.
 - Scopes are enforced server-side: a `pc:read` token cannot click or type.
-- The console window is excluded from screen capture
-  (`SetWindowDisplayAffinity` / `WDA_EXCLUDEFROMCAPTURE`), so a paired
-  agent cannot screenshot the pairing code. If capture exclusion is
-  unavailable (for example under a ConPTY terminal), screenshots and
-  input are refused while the console is visible. (This hole was caught
-  in review by [HyunSeob](https://github.com/HyunSeob), DroidPod's
-  maintainer — thank you.)
+- The pairing code is hidden by default, shown only when needed, and
+  wiped from the console after approval or a short timeout. While it is
+  visible, screenshots refuse if the console is visible; input refuses
+  while the console is focused because it accepts privileged commands.
+  WinPod also attempts `WDA_EXCLUDEFROMCAPTURE` as defense in depth, but
+  does not rely on it because terminal/console-host ownership can make it
+  unavailable. (This hole was caught in review by
+  [HyunSeob](https://github.com/HyunSeob), DroidPod's maintainer — thank
+  you.)
 - WinPod cannot drive a locked screen or UAC prompts, by design.
 
 Found a security issue? See [SECURITY.md](SECURITY.md).

@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // On Android, emit() sent tagged marker lines to the app over the same pipe
@@ -60,6 +61,11 @@ func emit(format string, args ...any) {
 // out. Only this exact shape is shown to the owner as something to open.
 var loginURLPattern = regexp.MustCompile(`https://login\.tailscale\.com/a/[0-9A-Za-z]+`)
 
+// lastLoginURL is the most recent sign-in link, so the console wipe can
+// reprint it: the wipe erases the whole scrollback, and losing this link mid
+// sign-in would leave a first-run owner with no way to finish the setup.
+var lastLoginURL atomic.Value // string
+
 // userLogf is tsnet's UserLogf: it logs the line and, when it carries the
 // Tailscale sign-in link, prints that link big and clear, because opening
 // it is the one thing the owner has to do on first run.
@@ -67,6 +73,7 @@ func userLogf(format string, args ...any) {
 	line := fmt.Sprintf(format, args...)
 	log.Print("[tsnet] " + oneLine(line, eventMaxLen))
 	if u := loginURLPattern.FindString(line); u != "" {
+		lastLoginURL.Store(u)
 		emit("")
 		emit("ACTION NEEDED: open this link in your browser and sign in to Tailscale:")
 		emit("  %s", u)

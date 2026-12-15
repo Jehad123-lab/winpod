@@ -507,8 +507,12 @@ func (a *App) approvePairing(w http.ResponseWriter, d consentData, input string)
 	switch res, wait := a.checkPairingCode(input); res {
 	case pairingOK:
 		// Rotate at once: the code that was just used may have been seen
-		// (or screenshotted) and must not pair a second client.
+		// (or screenshotted) and must not pair a second client. The console
+		// wipe removes it from the screen entirely - the threat model for the
+		// on-screen code is an already-paired read-only client, and the
+		// pairing is now complete.
 		a.rotatePairingCode("rotated after approval")
+		a.hidePairingCode("pairing complete")
 		return true
 	case pairingLocked:
 		log.Printf("[OAuth] Pairing locked out for %s (client=%s)", wait.Round(time.Second), d.ClientID)

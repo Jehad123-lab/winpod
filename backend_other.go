@@ -15,6 +15,10 @@ var platformOSName = runtime.GOOS
 
 func platformSetConsoleTitle(string) {}
 
+// There is no desktop console display concern on this platform; report the
+// wipe as done so the visible flag tracks intent rather than platform.
+func platformClearConsole() bool { return true }
+
 func platformConsoleWindowState() consoleWindowState { return consoleWindowState{} }
 
 // No desktop capture exists on this platform (screenshot is unsupported),
