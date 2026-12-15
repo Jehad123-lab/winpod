@@ -20,6 +20,7 @@ jobs:
           - runs-on: windows-11-arm
             goarch: arm64
     runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -30,6 +31,12 @@ jobs:
       - name: Build
         run: go build -trimpath -ldflags="-s -w" -o winpod.exe .
 
+      - name: Check architecture
+        shell: pwsh
+        run: |
+          $arch = (go env GOARCH)
+          if ($arch -ne '${{ matrix.goarch }}') { throw "GOARCH is $arch, expected ${{ matrix.goarch }}" }
+
       - name: Test
         run: go test -count=1 ./...
 
@@ -39,11 +46,13 @@ jobs:
       - name: Smoke test (initialize + tools/list over stdio)
         shell: pwsh
         run: |
-          $msg = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}'
-          $out = $msg | .\winpod.exe --stdio 2>$null | Select-Object -First 1
-          if (-not $out) { throw "no response from stdio initialize" }
-          if ($out -notmatch '"protocolVersion"') { throw "unexpected initialize response: $out" }
-          Write-Host "stdio initialize OK on $env:PROCESSOR_ARCHITECTURE"
+          $init = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}'
+          $list = '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+          $out = @(($init, $list) | .\winpod.exe --stdio 2>$null)
+          if (-not $out -or $out.Count -lt 2) { throw "expected 2 responses, got $($out.Count)" }
+          if ($out[0] -notmatch '"protocolVersion"') { throw "unexpected initialize response: $($out[0])" }
+          if ($out[1] -notmatch '"pc_status"') { throw "tools/list missing pc_status: $($out[1])" }
+          Write-Host "stdio initialize+tools/list OK on $env:PROCESSOR_ARCHITECTURE"
 
       - name: Upload binary
         uses: actions/upload-artifact@v4
