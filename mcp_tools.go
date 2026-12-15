@@ -11,28 +11,36 @@ const mcpInstructions = "WinPod drives a real Windows PC. " +
 type toolSpec struct {
 	action   string
 	mutating bool
-	screen   screenUse
+	// capability is the fine-grained scope family the tool belongs to.
+	// Server-side enforcement checks it against the token's scope, so a
+	// client approved for one family cannot reach another family's tools
+	// even though it can see them in code or documentation.
+	capability string
+	screen     screenUse
 }
 
 var toolActions = map[string]toolSpec{
-	"pc_status":       {"status", false, screenNone},
-	"pc_screenshot":   {"screenshot", false, screenRead},
-	"pc_list_windows": {"list_windows", false, screenNone},
-	"pc_wait":         {"wait", false, screenRead},
-	"pc_click":        {"click", true, screenControl},
-	"pc_type":         {"type", true, screenControl},
-	"pc_key":          {"key", true, screenControl},
-	"pc_scroll":       {"scroll", true, screenControl},
-	"pc_open_app":     {"open_app", true, screenControl},
-	"pc_open_url":     {"open_url", true, screenControl},
+	"pc_status":       {"status", false, scopeScreen, screenNone},
+	"pc_screenshot":   {"screenshot", false, scopeScreen, screenRead},
+	"pc_list_windows": {"list_windows", false, scopeScreen, screenNone},
+	"pc_wait":         {"wait", false, scopeScreen, screenRead},
+	"pc_click":        {"click", true, scopeInput, screenControl},
+	"pc_type":         {"type", true, scopeInput, screenControl},
+	"pc_key":          {"key", true, scopeInput, screenControl},
+	"pc_scroll":       {"scroll", true, scopeInput, screenControl},
+	"pc_open_app":     {"open_app", true, scopeInput, screenControl},
+	"pc_open_url":     {"open_url", true, scopeInput, screenControl},
 }
 
-// readOnlyTools is the tool list for a token without the control scope.
-func readOnlyTools() []map[string]any {
+// toolsForScope is the tool list for a token: exactly the families its
+// scope allows, nothing more. Hiding what a token cannot call is what
+// keeps narrow-scope clients honest, but the list is only a convenience -
+// the same check runs again at dispatch time.
+func toolsForScope(storedScope string) []map[string]any {
 	var out []map[string]any
 	for _, tool := range mcpTools {
 		name, _ := tool["name"].(string)
-		if spec, ok := toolActions[name]; ok && !spec.mutating {
+		if spec, ok := toolActions[name]; ok && capabilityAllowed(storedScope, spec.capability) {
 			out = append(out, tool)
 		}
 	}

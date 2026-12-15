@@ -25,10 +25,13 @@ func TestToolListMatchesSpecs(t *testing.T) {
 			t.Errorf("tool %q is not pc_-prefixed", name)
 		}
 	}
-	for _, tool := range readOnlyTools() {
+	for _, tool := range toolsForScope(scopeRead) {
 		name, _ := tool["name"].(string)
 		if toolActions[name].mutating {
 			t.Errorf("read-only list contains mutating tool %q", name)
+		}
+		if toolActions[name].capability != scopeScreen {
+			t.Errorf("read-only list contains non-screen tool %q", name)
 		}
 	}
 }

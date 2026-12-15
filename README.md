@@ -22,8 +22,14 @@ accessibility backend is replaced by an in-process Win32 backend, and the
 phone app UI by the console window.
 
 Scopes are renamed for the PC: `pc:read` (screenshot, window list, status,
-wait) and `pc:control` (click, type, keys, scroll, open apps/URLs).
-Control includes reading.
+wait) and `pc:control` (everything: click, type, keys, scroll, open
+apps/URLs, and whatever control tools are added later). Control includes
+reading. Clients that need less can request fine-grained capability scopes
+instead: `pc:screen` (see the screen and windows), `pc:input` (type, click,
+scroll, open apps), `pc:windows`, `pc:files`, `pc:clipboard`,
+`pc:processes` and `pc:system` as those tool families land. The scopes are
+independent of one another, enforced server-side at dispatch time, and the
+consent page spells out exactly what each grant allows.
 
 ## Run it
 
@@ -156,6 +162,9 @@ claude mcp add --transport http winpod https://winpod.<your-tailnet>.ts.net/mcp
 The client opens a consent page; approve it there with the 6-digit pairing
 code from the WinPod console. `pc:read` lets the agent look (screenshot,
 windows, status); `pc:control` also lets it click, type, and open apps.
+Clients can instead ask for only the fine-grained scopes they need (say
+`pc:screen` + `pc:input` rather than the full umbrella); the consent page
+shows precisely what each requested scope allows before you approve.
 
 ## Local stdio mode (Claude Desktop / registries)
 
@@ -186,7 +195,10 @@ binary for registry introspection (Glama); desktop tools report
   the WinPod console on the PC itself — an agent cannot pair itself.
 - Tokens are stored hashed; the pairing code rotates every run and after
   every successful pairing.
-- Scopes are enforced server-side: a `pc:read` token cannot click or type.
+- Scopes are enforced server-side at tool dispatch: a token can only ever
+  reach the capability families it was approved for — `pc:read` expands to
+  screen reading only, and fine-grained scopes like `pc:input` or
+  `pc:files` never imply one another.
 - The pairing code is hidden by default, shown only when needed, and
   wiped from the console after approval or a short timeout. While it is
   visible, screenshots refuse if the console is visible; input refuses

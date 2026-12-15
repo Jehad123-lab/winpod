@@ -13,13 +13,17 @@ func TestNormalizeScope(t *testing.T) {
 	cases := map[string]string{
 		"":                          scopeFull,
 		"pc:read pc:control":        scopeFull,
-		"pc:control":                scopeFull,
+		"pc:control":                "pc:control",
 		"pc:control pc:read":        scopeFull,
 		"pc:read":                   scopeRead,
 		"  pc:read  ":               scopeRead,
 		"pc:read offline_access":    scopeRead,
 		"openid profile":            scopeFull,
 		"pc:read <b>phone:root</b>": scopeRead,
+		"pc:input":                  "pc:input",
+		"pc:input pc:screen":        "pc:screen pc:input",
+		"pc:screen pc:screen":       "pc:screen",
+		"pc:input bogus pc:files":   "pc:input pc:files",
 	}
 	for raw, want := range cases {
 		if got := normalizeScope(raw); got != want {
@@ -56,8 +60,9 @@ func TestReadOnlyScopeCannotControl(t *testing.T) {
 		t.Fatalf("a full token lists %d tools, want %d", len(driverTools), len(toolActions))
 	}
 	for name, spec := range toolActions {
-		if readerTools[name] == spec.mutating {
-			t.Errorf("read-only tools/list: %s listed=%v, mutating=%v", name, readerTools[name], spec.mutating)
+		wantVisible := capabilityAllowed(scopeRead, spec.capability)
+		if readerTools[name] != wantVisible {
+			t.Errorf("read-only tools/list: %s listed=%v, want %v", name, readerTools[name], wantVisible)
 		}
 	}
 
@@ -217,7 +222,77 @@ func TestConsentPageSaysWhatTheScopeAllows(t *testing.T) {
 		t.Errorf("read-only consent page does not describe a read-only grant:\n%s", readOnly)
 	}
 	full := page("pc:read pc:control <script>")
-	if !strings.Contains(full, "see the screen and control the mouse and keyboard") || strings.Contains(full, "script") {
+	if !strings.Contains(full, "fully control this PC") || strings.Contains(full, "script") {
 		t.Errorf("full consent page is wrong or shows an unknown scope:\n%s", full)
+	}
+	narrow := page("pc:files pc:clipboard")
+	if !strings.Contains(narrow, "files") || !strings.Contains(narrow, "clipboard") || strings.Contains(narrow, "fully control") {
+		t.Errorf("narrow consent page does not name the granted families:\n%s", narrow)
+	}
+}
+
+// Fine-grained scopes hide and block exactly the families they do not name,
+// independent of one another, while pc:control remains the full umbrella.
+func TestGranularScopeEnforcement(t *testing.T) {
+	app := newApp(t.TempDir())
+	caller := func(scope string) context.Context {
+		return withCaller(context.Background(), rpcCaller{ClientID: "c_" + scope, Scope: scope})
+	}
+	listNames := func(ctx context.Context) map[string]bool {
+		resp := app.handleRPC(ctx, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+		names := map[string]bool{}
+		for _, tool := range resp["result"].(map[string]any)["tools"].([]map[string]any) {
+			names[tool["name"].(string)] = true
+		}
+		return names
+	}
+
+	// A pc:input-only client is blind by choice: input tools are listed and
+	// reachable, but screen tools are neither listed nor callable.
+	inputOnly := listNames(caller("pc:input"))
+	for name, spec := range toolActions {
+		wantVisible := spec.capability == scopeInput
+		if inputOnly[name] != wantVisible {
+			t.Errorf("pc:input tools/list: %s listed=%v, want %v", name, inputOnly[name], wantVisible)
+		}
+	}
+	text, isError := callTool(t, app, caller("pc:input"), "pc_screenshot", map[string]any{})
+	out := decode(t, text)
+	if !isError || out["error_code"] != "insufficient_scope" {
+		t.Errorf("pc:input calling pc_screenshot: isError=%v %v, want insufficient_scope", isError, out)
+	}
+	errMsg, _ := out["error"].(string)
+	if !strings.Contains(errMsg, scopeScreen) {
+		t.Errorf("error should name the missing scope, got %q", errMsg)
+	}
+
+	// A pc:screen-only client can read but not type.
+	text, isError = callTool(t, app, caller("pc:screen"), "pc_type", map[string]any{"text": "x"})
+	out = decode(t, text)
+	if !isError || out["error_code"] != "insufficient_scope" {
+		t.Errorf("pc:screen calling pc_type: isError=%v %v, want insufficient_scope", isError, out)
+	}
+	if text, isError := callTool(t, app, caller("pc:screen"), "pc_status", map[string]any{}); isError {
+		t.Errorf("pc:screen calling pc_status failed: %s", text)
+	}
+
+	// Input tools called with pc:input fail on this non-Windows test platform,
+	// but never with insufficient_scope: the capability check passed.
+	text, _ = callTool(t, app, caller("pc:input"), "pc_key", map[string]any{"key": "enter"})
+	out = decode(t, text)
+	if out["error_code"] == "insufficient_scope" {
+		t.Errorf("pc:input calling pc_key was scope-rejected: %v", out)
+	}
+
+	// The umbrella still reaches every family, and a legacy read-only token
+	// expands to exactly the screen capability.
+	if !capabilityAllowed(scopeControl, scopeInput) || !capabilityAllowed(scopeControl, scopeSystem) {
+		t.Error("pc:control must cover every current and future capability")
+	}
+	if capabilityAllowed(scopeRead, scopeInput) {
+		t.Error("pc:read must not allow input")
+	}
+	if capabilityAllowed("pc:input", scopeScreen) {
+		t.Error("pc:input must not imply screen reading")
 	}
 }
