@@ -666,10 +666,10 @@ func platformScreenshot(maxWidth, quality int) (map[string]any, error) {
 	*(*int32)(unsafe.Pointer(&bmi[8])) = int32(-dh)
 	*(*uint16)(unsafe.Pointer(&bmi[12])) = 1
 	*(*uint16)(unsafe.Pointer(&bmi[14])) = 32
-	var bits uintptr
+	var bits unsafe.Pointer
 	bmp, _, _ := procCreateDIBSection.Call(memDC, uintptr(unsafe.Pointer(&bmi[0])), 0,
 		uintptr(unsafe.Pointer(&bits)), 0, 0)
-	if bmp == 0 || bits == 0 {
+	if bmp == 0 || bits == nil {
 		return nil, &backendError{outcomeUnknown, "screenshot_failed", "CreateDIBSection failed"}
 	}
 	defer procDeleteObject.Call(bmp)
@@ -710,7 +710,7 @@ func platformScreenshot(maxWidth, quality int) (map[string]any, error) {
 
 	// At 32bpp the rows are packed with no padding, so the section memory is
 	// exactly dw*dh*4 bytes of BGRA pixels in row order.
-	pixels := unsafe.Slice((*byte)(unsafe.Pointer(bits)), dw*dh*4)
+	pixels := unsafe.Slice((*byte)(bits), dw*dh*4)
 	img := image.NewRGBA(image.Rect(0, 0, dw, dh))
 	for i := 0; i < len(pixels); i += 4 {
 		img.Pix[i+0] = pixels[i+2] // BGR(A) -> RGB
