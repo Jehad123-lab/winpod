@@ -98,11 +98,12 @@ func (a *App) handleDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	now := a.now()
 	a.expireDevicesLocked(now)
-	if len(a.devices) >= maxDeviceGrants {
-		a.mu.Unlock()
-		oauthError(w, 429, "temporarily_unavailable", "Too many pending requests.")
-		return
-	}
+	// The rate limiter is checked first because rejecting there has no side
+	// effects. The replacement deletion still happens before the count check:
+	// a retry is net-neutral on the table, so a client replacing its own
+	// pending request must not be turned away just because other requests fill
+	// it. Deleting only after the limiter means a rejected retry keeps its
+	// earlier request instead of losing it for nothing.
 	if !a.allowDeviceStartLocked(now) {
 		a.mu.Unlock()
 		oauthError(w, 429, "temporarily_unavailable", "Too many new device requests; try again later.")
@@ -114,6 +115,11 @@ func (a *App) handleDevice(w http.ResponseWriter, r *http.Request) {
 		if grant.clientID == id {
 			delete(a.devices, key)
 		}
+	}
+	if len(a.devices) >= maxDeviceGrants {
+		a.mu.Unlock()
+		oauthError(w, 429, "temporarily_unavailable", "Too many pending requests.")
+		return
 	}
 	code := randomB64(32)
 	// 60 random bits, grouped for manual entry.
@@ -194,14 +200,27 @@ func (a *App) handleVerify(w http.ResponseWriter, r *http.Request) {
 		renderConsent(w, 200, d)
 		return
 	}
+	// Validate the request before the pairing code is checked: approval
+	// consumes and rotates the code, and none of that should happen for a
+	// request that is already expired or decided.
+	a.mu.Lock()
+	g := a.devices[key]
+	valid := g != nil && !g.approved && !g.denied && a.now().Before(g.expires) && !a.isPaused()
+	a.mu.Unlock()
+	if !valid {
+		invalid()
+		return
+	}
+
 	deny := form.Get("deny") == "1"
 	if !deny && !a.approvePairing(w, d, form.Get("pairing_code")) {
 		return
 	}
 
-	// Approval can overlap expiry, revocation or another decision.
+	// The approval overlaps expiry, revocation or another decision, so the
+	// request state is checked again before marking it.
 	a.mu.Lock()
-	g := a.devices[key]
+	g = a.devices[key]
 	if g == nil || g.approved || g.denied || !a.now().Before(g.expires) || a.isPaused() {
 		a.mu.Unlock()
 		invalid()

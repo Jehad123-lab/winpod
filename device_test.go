@@ -218,3 +218,34 @@ func TestDeviceGrantCapIsBackstop(t *testing.T) {
 	a.mu.Unlock()
 	deviceRequest(t, s, url.Values{"client_id": {c.ClientID}}, 429)
 }
+
+// A retry replaces the client's own pending request, so it is net-neutral on
+// the table: even with every other slot occupied it must go through instead of
+// being counted as a new occupant.
+func TestDeviceRetryReplacesIntoFullTable(t *testing.T) {
+	a, clock, s := newTestApp(t)
+	c := deviceClient(t, s, "none")
+	f := url.Values{"client_id": {c.ClientID}}
+	deviceRequest(t, s, f, 200)
+	a.mu.Lock()
+	own := 0
+	for _, g := range a.devices {
+		if g.clientID == c.ClientID {
+			own++
+		}
+	}
+	if own != 1 {
+		t.Fatalf("own pending grants = %d, want 1", own)
+	}
+	for i := 0; i < maxDeviceGrants-1; i++ {
+		a.devices[fmt.Sprintf("seed-%d", i)] = &deviceGrant{clientID: "seed", expires: clock.t.Add(time.Hour)}
+	}
+	a.mu.Unlock()
+	if len(a.devices) != maxDeviceGrants {
+		t.Fatalf("seeded table = %d, want %d", len(a.devices), maxDeviceGrants)
+	}
+	deviceRequest(t, s, f, 200)
+	if len(a.devices) != maxDeviceGrants {
+		t.Fatalf("table after replacement = %d, want unchanged %d", len(a.devices), maxDeviceGrants)
+	}
+}
