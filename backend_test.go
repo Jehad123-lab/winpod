@@ -131,6 +131,57 @@ func TestSplitAppCommand(t *testing.T) {
 	if exe, params := splitAppCommand(existing); exe != existing || params != "" {
 		t.Errorf("existing path = %q, %q; want %q, empty params", exe, params, existing)
 	}
+
+	// A batch file or extensionless helper whose argument happens to end in
+	// .exe must not be swallowed into the executable path: the existing file
+	// is the boundary, not the first .exe in the whole string.
+	batch := filepath.Join(t.TempDir(), "build.bat")
+	if err := os.WriteFile(batch, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if exe, params := splitAppCommand(batch + " target.exe"); exe != batch || params != "target.exe" {
+		t.Errorf("batch with .exe argument = %q, %q; want %q, target.exe", exe, params, batch)
+	}
+
+	// The same holds when the executable itself lives in a directory with a
+	// space in its name: the existing path still wins over the .exe scan.
+	spacedDir := filepath.Join(t.TempDir(), "my tools")
+	if err := os.MkdirAll(spacedDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(spacedDir, "run.cmd")
+	if err := os.WriteFile(script, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if exe, params := splitAppCommand(script + " setup.exe"); exe != script || params != "setup.exe" {
+		t.Errorf("script in spaced dir with .exe argument = %q, %q; want %q, setup.exe", exe, params, script)
+	}
+
+	// A directory sharing a space-terminated prefix with the command line is
+	// not an executable: here tmp/tools exists as a directory, but only the
+	// longer file path is a valid split point.
+	collision := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(collision, "tools"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	deeper := filepath.Join(collision, "tools sub")
+	if err := os.MkdirAll(deeper, 0700); err != nil {
+		t.Fatal(err)
+	}
+	deepExe := filepath.Join(deeper, "app.exe")
+	if err := os.WriteFile(deepExe, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if exe, params := splitAppCommand(deepExe + " /x"); exe != deepExe || params != "/x" {
+		t.Errorf("path behind a directory prefix = %q, %q; want %q, /x", exe, params, deepExe)
+	}
+
+	// The speculative .exe split is kept for paths that do not exist: there is
+	// no filesystem boundary to find, and the spaced-path guess is the best one.
+	missing := filepath.Join(t.TempDir(), "no such dir", "app.exe")
+	if exe, params := splitAppCommand(missing + " /silent"); exe != missing || params != "/silent" {
+		t.Errorf("missing spaced .exe path = %q, %q; want %q, /silent", exe, params, missing)
+	}
 }
 
 // pc_status answers on any platform and carries the fields agents rely on.
@@ -211,7 +262,7 @@ func TestDesktopGuard(t *testing.T) {
 		excluded bool
 		console  consoleWindowState
 		click    *clickTarget
-		shot    bool
+		shot     bool
 		wantCode string // "" means allowed
 	}{
 		{"locked", pcInfo{Locked: true}, nil, true, consoleWindowState{}, nil, false, "device_locked"},

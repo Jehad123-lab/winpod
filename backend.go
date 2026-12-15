@@ -488,10 +488,14 @@ func (a *App) dispatchBackend(ctx context.Context, action string, args map[strin
 }
 
 // splitAppCommand separates an executable from its arguments. Quoted paths are
-// honored. For unquoted paths, a path separator before the first space means a
-// space-containing full path is likely, so the first .exe boundary is preferred;
-// simple command names such as "notepad document.exe" still split at the first
-// space as users expect.
+// honored. For unquoted input the filesystem is the only reliable boundary:
+// the longest space-terminated prefix that exists as a file is the executable,
+// whatever extension it has - without it, "c:\tools\build.bat target.exe"
+// would be misread as one executable because the .exe sits in the argument.
+// When no prefix exists (the path may simply be wrong), a path separator
+// before the first space means a space-containing full path is likely, so the
+// first .exe boundary is preferred; simple command names such as "notepad
+// document.exe" still split at the first space as users expect.
 func splitAppCommand(app string) (exe, params string) {
 	app = strings.TrimSpace(app)
 	if app == "" {
@@ -503,7 +507,7 @@ func splitAppCommand(app string) (exe, params string) {
 			return app[1:end], strings.TrimSpace(app[end+1:])
 		}
 	}
-	if _, err := os.Stat(app); err == nil {
+	if existingFile(app) {
 		return app, ""
 	}
 	first, rest, hadSpace := strings.Cut(app, " ")
@@ -513,6 +517,18 @@ func splitAppCommand(app string) (exe, params string) {
 	rest = strings.TrimSpace(rest)
 	if strings.HasSuffix(strings.ToLower(first), ".exe") {
 		return first, rest
+	}
+	best := ""
+	for i := 0; i < len(app); i++ {
+		if app[i] != ' ' {
+			continue
+		}
+		if prefix := app[:i]; existingFile(prefix) {
+			best = prefix
+		}
+	}
+	if best != "" {
+		return best, strings.TrimSpace(app[len(best):])
 	}
 	if strings.ContainsAny(first, `\/`) {
 		lower := strings.ToLower(app)
@@ -530,6 +546,14 @@ func splitAppCommand(app string) (exe, params string) {
 		}
 	}
 	return first, rest
+}
+
+// existingFile reports whether path names an existing non-directory, so a
+// directory that happens to share a prefix with the command line is not
+// mistaken for the executable.
+func existingFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
 }
 
 func sameWindow(a, b *windowInfo) bool {
