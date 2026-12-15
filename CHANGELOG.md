@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Added fine-grained capability scopes (`pc:screen`, `pc:input`,
+  `pc:windows`, `pc:files`, `pc:clipboard`, `pc:processes`, `pc:system`) so
+  clients can request only the tool families they need. Enforcement is
+  server-side at dispatch time, the consent page describes each grant in
+  plain words, and the legacy scopes keep their meaning: `pc:read` remains
+  exactly screen reading, `pc:control` remains the full-control umbrella
+  covering everything added later.
+
 ## v0.1.0 — 2026-12-13
 
 First public release.

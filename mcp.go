@@ -128,8 +128,8 @@ func (a *App) handleRPC(ctx context.Context, msg map[string]any) map[string]any 
 		}
 	case "tools/list":
 		tools := mcpTools
-		if caller, ok := callerFromContext(ctx); ok && !scopeAllowsControl(caller.Scope) {
-			tools = readOnlyTools()
+		if caller, ok := callerFromContext(ctx); ok {
+			tools = toolsForScope(caller.Scope)
 		}
 		return map[string]any{
 			"jsonrpc": "2.0",
@@ -153,12 +153,12 @@ func (a *App) handleRPC(ctx context.Context, msg map[string]any) map[string]any 
 		} else {
 			log.Printf("[MCP] tools/call %s", name)
 		}
-		// A token approved for reading only never reaches a tool that changes
-		// something, whatever the client lists or calls.
-		if hasCaller && spec.mutating && !scopeAllowsControl(caller.Scope) {
-			log.Printf("[MCP] tools/call %s rejected: read-only scope (client=%s)", name, caller.ClientID)
-			return errorResult(id, true, &backendError{outcomeNotSent, "insufficient_scope",
-				"this connection was approved for " + scopeRead + " only, so it cannot use " + name})
+		// A token never reaches a tool outside its approved capability
+		// families, whatever the client lists or calls.
+		if hasCaller && !capabilityAllowed(caller.Scope, spec.capability) {
+			log.Printf("[MCP] tools/call %s rejected: missing %s scope (client=%s)", name, spec.capability, caller.ClientID)
+			return errorResult(id, spec.mutating, &backendError{outcomeNotSent, "insufficient_scope",
+				"this connection was not approved for the " + spec.capability + " scope, so it cannot use " + name})
 		}
 		if !hasCaller {
 			caller = rpcCaller{}
