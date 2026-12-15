@@ -1,0 +1,76 @@
+name: windows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runs-on: windows-latest
+            goarch: amd64
+          - runs-on: windows-11-arm
+            goarch: arm64
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build
+        run: go build -trimpath -ldflags="-s -w" -o winpod.exe .
+
+      - name: Check architecture
+        shell: pwsh
+        run: |
+          $arch = (go env GOARCH)
+          if ($arch -ne '${{ matrix.goarch }}') { throw "GOARCH is $arch, expected ${{ matrix.goarch }}" }
+
+      - name: Test
+        run: go test -count=1 ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Smoke test (initialize + tools/list over stdio)
+        shell: pwsh
+        run: |
+          $init = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}'
+          $list = '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+          $out = @(($init, $list) | .\winpod.exe --stdio 2>$null)
+          if (-not $out -or $out.Count -lt 2) { throw "expected 2 responses, got $($out.Count)" }
+          if ($out[0] -notmatch '"protocolVersion"') { throw "unexpected initialize response: $($out[0])" }
+          if ($out[1] -notmatch '"pc_status"') { throw "tools/list missing pc_status: $($out[1])" }
+          Write-Host "stdio initialize+tools/list OK on $env:PROCESSOR_ARCHITECTURE"
+
+      - name: Desktop capture E2E test
+        shell: pwsh
+        run: |
+          $env:WINPOD_DESKTOP_E2E = "1"
+          go test -count=1 -run TestLiveDesktopScreenshot -v .
+          if ($LASTEXITCODE -ne 0) { throw "desktop capture e2e failed" }
+
+      - name: Upload screenshot evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshot-${{ matrix.goarch }}
+          path: screenshot-e2e.jpg
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: winpod-windows-${{ matrix.goarch }}
+          path: winpod.exe
+          compression-level: 0

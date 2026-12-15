@@ -179,7 +179,11 @@ func TestScopeIsGrantedShownAndKept(t *testing.T) {
 		if granted != scopeFull {
 			t.Errorf("scope %q granted %q, want %q", scope, granted, scopeFull)
 		}
-		if _, out := click(access); out["error_code"] == "insufficient_scope" || out["error_code"] == nil {
+		// Let-through means only that the scope layer did not reject the
+		// call. What the backend then does with it differs by platform: the
+		// unsupported-platform stub always errors, while a real Windows
+		// desktop may well deliver the input and report no error at all.
+		if _, out := click(access); out["error_code"] == "insufficient_scope" {
 			t.Errorf("scope %q: %v, want the call let through to the backend", scope, out)
 		}
 	}
