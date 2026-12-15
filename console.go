@@ -150,6 +150,13 @@ func (a *App) hidePairingCode(reason string) {
 	emit("Pairing code hidden (%s). Type \"code\" to show it again.", reason)
 	if a.publicBase != "" {
 		emit("MCP URL: %s/mcp", a.publicBase)
+	} else if u, _ := lastLoginURL.Load().(string); u != "" {
+		// The wipe erases the whole scrollback, and first-run sign-in easily
+		// outlasts the display timeout. Without the link reprint the owner
+		// would be left with a blank console and no way to finish the setup.
+		emit("ACTION NEEDED: open this link in your browser and sign in to Tailscale:")
+		emit("  %s", u)
+		emit("WinPod keeps waiting here until you finish.")
 	}
 }
 

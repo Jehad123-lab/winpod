@@ -73,3 +73,34 @@ func TestPairingConsoleConcurrentAccess(t *testing.T) {
 	wg.Wait()
 	consolePairingVisible.Store(false)
 }
+
+// The console wipe erases the scrollback including the Tailscale sign-in link
+// a first-run owner may still need. While sign-in is incomplete the reprint
+// must bring it back; once the server is up the link is irrelevant.
+func TestHideReprintsLoginURLDuringSignin(t *testing.T) {
+	buf := captureProcessOut(t)
+	lastLoginURL.Store("https://login.tailscale.com/a/testabc")
+	t.Cleanup(func() { lastLoginURL.Store("") })
+
+	app := newApp(t.TempDir())
+	consolePairingVisible.Store(true)
+	app.hidePairingCode("display timeout")
+	out := buf.String()
+	if !strings.Contains(out, "https://login.tailscale.com/a/testabc") {
+		t.Errorf("login link missing after wipe during sign-in:\n%s", out)
+	}
+	consolePairingVisible.Store(false)
+
+	buf.Reset()
+	app.publicBase = "https://winpod.example.ts.net"
+	consolePairingVisible.Store(true)
+	app.hidePairingCode("pairing complete")
+	out = buf.String()
+	if strings.Contains(out, "login.tailscale.com") {
+		t.Errorf("login link reprinted after sign-in completed:\n%s", out)
+	}
+	if !strings.Contains(out, "https://winpod.example.ts.net/mcp") {
+		t.Errorf("MCP URL missing after wipe:\n%s", out)
+	}
+	consolePairingVisible.Store(false)
+}
