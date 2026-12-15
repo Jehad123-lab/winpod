@@ -184,6 +184,15 @@ func TestSplitAppCommand(t *testing.T) {
 	}
 }
 
+// The networked server protects its console by default; stdio mode opts out
+// because it never prints a pairing code nor reads privileged console commands.
+func TestConsoleProtectionDefault(t *testing.T) {
+	app := newApp(t.TempDir())
+	if !app.protectConsole {
+		t.Fatal("networked app must protect the console by default")
+	}
+}
+
 // pc_status answers on any platform and carries the fields agents rely on.
 func TestBackendStatusShape(t *testing.T) {
 	app := newApp(t.TempDir())

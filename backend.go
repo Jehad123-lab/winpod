@@ -288,6 +288,17 @@ func (a *App) guardDesktopCapture() error {
 }
 
 func (a *App) guardDesktopInner(click *clickTarget, screenshot bool) error {
+	if !a.protectConsole {
+		// Stdio mode prints no pairing code and reads no privileged console
+		// commands, so the console-protection rules do not apply: in a
+		// terminal whose ConPTY owner cannot be resolved they would otherwise
+		// refuse every input and capture for no benefit. The locked-desktop
+		// rule is not console-specific and still holds.
+		if platformStatus().Locked {
+			return notSent("device_locked", "the PC is locked; ask the user to unlock it")
+		}
+		return nil
+	}
 	excluded := consoleCaptureExcluded.Load()
 	var windows []windowInfo
 	if !excluded {
