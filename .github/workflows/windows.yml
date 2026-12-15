@@ -54,6 +54,20 @@ jobs:
           if ($out[1] -notmatch '"pc_status"') { throw "tools/list missing pc_status: $($out[1])" }
           Write-Host "stdio initialize+tools/list OK on $env:PROCESSOR_ARCHITECTURE"
 
+      - name: Desktop capture E2E test
+        shell: pwsh
+        run: |
+          $env:WINPOD_DESKTOP_E2E = "1"
+          go test -count=1 -run TestLiveDesktopScreenshot -v .
+          if ($LASTEXITCODE -ne 0) { throw "desktop capture e2e failed" }
+
+      - name: Upload screenshot evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshot-${{ matrix.goarch }}
+          path: screenshot-e2e.jpg
+
       - name: Upload binary
         uses: actions/upload-artifact@v4
         with:
