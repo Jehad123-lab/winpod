@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -33,12 +35,13 @@ func notSent(code, format string, args ...any) *backendError {
 
 // windowInfo is one top-level window, as pc_list_windows reports it.
 type windowInfo struct {
-	Title      string `json:"title"`
-	Process    string `json:"process"`
-	PID        int    `json:"pid"`
-	Bounds     [4]int `json:"bounds"` // left, top, right, bottom in screen pixels
-	Foreground bool   `json:"foreground,omitempty"`
-	Minimized  bool   `json:"minimized,omitempty"`
+	Title      string  `json:"title"`
+	Process    string  `json:"process"`
+	PID        int     `json:"pid"`
+	Bounds     [4]int  `json:"bounds"` // left, top, right, bottom in screen pixels
+	Foreground bool    `json:"foreground,omitempty"`
+	Minimized  bool    `json:"minimized,omitempty"`
+	HWND       uintptr `json:"-"`
 }
 
 // pcInfo is what the platform backend knows about the machine right now.
@@ -51,6 +54,74 @@ type pcInfo struct {
 	CursorX    int
 	CursorY    int
 	Foreground *windowInfo
+}
+
+// pointInPrimaryScreen reports whether a zero-based coordinate is inside the
+// primary display. Input is restricted to that display because screenshots
+// cover only it; positive coordinates can otherwise land on an invisible
+// secondary monitor.
+func pointInPrimaryScreen(x, y, width, height int) bool {
+	return x >= 0 && y >= 0 && x < width && y < height
+}
+
+// canExcludeConsoleWindowClass reports whether a console HWND is the real
+// classic conhost window. Under ConPTY, GetConsoleWindow instead returns an
+// invisible PseudoConsoleWindow message window; applying capture exclusion to
+// that surrogate cannot protect the visible terminal window. Unknown future
+// classes deliberately fall back to the conservative visible-console guard.
+func canExcludeConsoleWindowClass(class string) bool {
+	return class == "ConsoleWindowClass"
+}
+
+// consoleWindowState is the platform backend's best identification of the
+// visible window hosting the WinPod console. UnresolvedHost means the console
+// exists but its visible terminal cannot be identified, in which case the
+// desktop guard must fail closed rather than guess.
+type consoleWindowState struct {
+	Owner          uintptr
+	Visible        bool
+	Minimized      bool
+	UnresolvedHost bool
+}
+
+// scaledScreenshotSize fits a display inside a maxWidth square. Bounding the
+// long edge rather than only the width also bounds portrait and unusually
+// shaped displays, so screenshot memory stays proportional to the returned
+// image rather than the physical display.
+func scaledScreenshotSize(w, h, maxWidth int) (int, int) {
+	if w < 1 || h < 1 {
+		return 1, 1
+	}
+	if maxWidth < 1 {
+		maxWidth = 1
+	}
+	long := w
+	if h > long {
+		long = h
+	}
+	if long <= maxWidth {
+		return w, h
+	}
+	dw := int(int64(w) * int64(maxWidth) / int64(long))
+	dh := int(int64(h) * int64(maxWidth) / int64(long))
+	if dw < 1 {
+		dw = 1
+	}
+	if dh < 1 {
+		dh = 1
+	}
+	return dw, dh
+}
+
+var screenshotMu sync.Mutex
+
+func captureScreenshot(guard func() error, maxWidth, quality int) (map[string]any, error) {
+	screenshotMu.Lock()
+	defer screenshotMu.Unlock()
+	if err := guard(); err != nil {
+		return nil, err
+	}
+	return platformScreenshot(maxWidth, quality)
 }
 
 // lastAction is one delivered (or attempted) input, for pc_status. It never
@@ -135,17 +206,47 @@ var consoleCaptureExcluded atomic.Bool
 //     depth, so input can never be typed into the console either.
 //   - Fallback (exclusion unavailable): any visible, non-minimized
 //     WinPod console window refuses screenshot and input until the owner
-//     minimizes it.
-func checkDesktopGuard(info pcInfo, windows []windowInfo, captureExcluded bool) error {
+//     minimizes it. If the hosting terminal cannot even be identified, the
+//     guard refuses instead of guessing.
+func checkDesktopGuard(info pcInfo, windows []windowInfo, captureExcluded bool, console consoleWindowState, click *clickTarget, screenshot bool) error {
 	if info.Locked {
 		return notSent("device_locked", "the PC is locked; ask the user to unlock it")
 	}
-	if info.Foreground != nil && strings.HasPrefix(info.Foreground.Title, consoleTitlePrefix) {
+	isConsole := func(w *windowInfo) bool {
+		if w == nil {
+			return false
+		}
+		return (console.Owner != 0 && w.HWND == console.Owner) || strings.HasPrefix(w.Title, consoleTitlePrefix)
+	}
+	// A minimized console is exempt even when it is technically the
+	// foreground window: nothing of it is visible, input cannot reach it,
+	// and refusing here would deadlock remote control - only local user
+	// input could ever move focus elsewhere, while clicks on another
+	// window resolve the state immediately.
+	//
+	// A click outside the console's bounds is exempt for the same reason:
+	// it cannot type into, select in, or otherwise touch the console, but
+	// it does move focus to another window - which is exactly the action
+	// that resolves the foreground state. Keystrokes and clicks inside the
+	// console stay refused: the console accepts privileged control commands
+	// (unlock, revoke, quit), so input must never reach it.
+	if isConsole(info.Foreground) && !info.Foreground.Minimized && !clickOutsideWindow(info.Foreground, click) {
 		return notSent("protected_ui", "the WinPod console is in the foreground; it shows the pairing code and is never read or touched")
 	}
-	if !captureExcluded {
-		for _, w := range windows {
-			if !w.Minimized && strings.HasPrefix(w.Title, consoleTitlePrefix) {
+	if console.UnresolvedHost {
+		return notSent("protected_ui", "the terminal hosting the WinPod console cannot be identified, so the pairing code cannot be protected; restart WinPod in the classic console host or a terminal that exposes its owner window")
+	}
+	// The visibility fallback protects captures only. Input cannot leak the
+	// pairing code - it reaches the focused window, which the foreground
+	// refusal above already keeps away from the console - and allowing it is
+	// what lets the agent minimize a visible console itself instead of
+	// deadlocking remote control until the user intervenes.
+	if !captureExcluded && screenshot {
+		if console.Owner != 0 && console.Visible && !console.Minimized {
+			return notSent("protected_ui", "the WinPod console is visible and this Windows version cannot exclude it from screen capture; ask the user to minimize it")
+		}
+		for i := range windows {
+			if !windows[i].Minimized && isConsole(&windows[i]) {
 				return notSent("protected_ui", "the WinPod console is visible and this Windows version cannot exclude it from screen capture; ask the user to minimize it")
 			}
 		}
@@ -153,16 +254,57 @@ func checkDesktopGuard(info pcInfo, windows []windowInfo, captureExcluded bool) 
 	return nil
 }
 
+// clickTarget is the screen point a mouse click is meant for. It matters
+// to the guard because a click outside the console window cannot reach the
+// console at all.
+type clickTarget struct{ x, y int }
+
+// clickOutsideWindow reports whether the intended click lands outside the
+// console window's rectangle. A nil click is not an escape: keyboard input
+// has no position and always reaches the focused window.
+func clickOutsideWindow(w *windowInfo, click *clickTarget) bool {
+	if click == nil || w == nil {
+		return false
+	}
+	l, t, r, b := w.Bounds[0], w.Bounds[1], w.Bounds[2], w.Bounds[3]
+	return !(click.x >= l && click.x < r && click.y >= t && click.y < b)
+}
+
 // guardDesktop applies checkDesktopGuard to the live desktop. The window
 // list is only enumerated when capture exclusion is unavailable, since
 // that is the only case that needs it.
 func (a *App) guardDesktop() error {
+	return a.guardDesktopInner(nil, false)
+}
+
+func (a *App) guardDesktopClick(click *clickTarget) error {
+	return a.guardDesktopInner(click, false)
+}
+
+// guardDesktopCapture is the capture-flavoured guard: unlike input, a
+// screenshot can leak the pairing code, so the visibility fallback applies.
+func (a *App) guardDesktopCapture() error {
+	return a.guardDesktopInner(nil, true)
+}
+
+func (a *App) guardDesktopInner(click *clickTarget, screenshot bool) error {
+	if !a.protectConsole {
+		// Stdio mode prints no pairing code and reads no privileged console
+		// commands, so the console-protection rules do not apply: in a
+		// terminal whose ConPTY owner cannot be resolved they would otherwise
+		// refuse every input and capture for no benefit. The locked-desktop
+		// rule is not console-specific and still holds.
+		if platformStatus().Locked {
+			return notSent("device_locked", "the PC is locked; ask the user to unlock it")
+		}
+		return nil
+	}
 	excluded := consoleCaptureExcluded.Load()
 	var windows []windowInfo
 	if !excluded {
 		windows = platformListWindows()
 	}
-	return checkDesktopGuard(platformStatus(), windows, excluded)
+	return checkDesktopGuard(platformStatus(), windows, excluded, platformConsoleWindowState(), click, screenshot)
 }
 
 // callBackend runs one tool action against the local desktop. It replaces
@@ -201,10 +343,7 @@ func (a *App) dispatchBackend(ctx context.Context, action string, args map[strin
 		res, err := a.backendStatus()
 		return res, "", err
 	case "screenshot":
-		if err := a.guardDesktop(); err != nil {
-			return nil, "", err
-		}
-		shot, err := platformScreenshot(argInt(args, "max_width", 1280), argInt(args, "quality", 75))
+		shot, err := captureScreenshot(a.guardDesktopCapture, argInt(args, "max_width", 1280), argInt(args, "quality", 75))
 		if err != nil {
 			return nil, "", err
 		}
@@ -231,7 +370,7 @@ func (a *App) dispatchBackend(ctx context.Context, action string, args map[strin
 		if x < 0 || y < 0 {
 			return nil, summary, notSent("invalid_argument", "pc_click needs x and y in screen pixels")
 		}
-		if err := a.guardDesktop(); err != nil {
+		if err := a.guardDesktopClick(&clickTarget{x, y}); err != nil {
 			return nil, summary, err
 		}
 		if err := platformClick(x, y, button, double); err != nil {
@@ -285,25 +424,30 @@ func (a *App) dispatchBackend(ctx context.Context, action string, args map[strin
 		return res, summary, err
 	case "scroll":
 		x, y := argInt(args, "x", -1), argInt(args, "y", -1)
+		direction := strings.ToLower(strings.TrimSpace(argString(args, "direction")))
 		delta := argInt(args, "delta", 0)
+		summary := fmt.Sprintf("scroll %d", delta)
+		if x < -1 || y < -1 || (x < 0) != (y < 0) {
+			return nil, summary, notSent("invalid_argument", "pc_scroll needs both x and y, or neither, in screen pixels")
+		}
+		switch direction {
+		case "", "down", "up", "left", "right":
+		default:
+			return nil, summary, notSent("invalid_argument", "direction must be down, up, left or right")
+		}
 		if delta == 0 {
 			// Direction form: down scrolls content up (wheel towards user).
-			switch strings.ToLower(argString(args, "direction")) {
-			case "up":
+			switch direction {
+			case "up", "right":
 				delta = 3
-			case "left", "right":
-				delta = 3
-				if strings.ToLower(argString(args, "direction")) == "left" {
-					delta = -3
-				}
+			case "left":
+				delta = -3
 			default: // down
 				delta = -3
 			}
 		}
-		horizontal := argBool(args, "horizontal") ||
-			strings.EqualFold(argString(args, "direction"), "left") ||
-			strings.EqualFold(argString(args, "direction"), "right")
-		summary := fmt.Sprintf("scroll %d", delta)
+		horizontal := argBool(args, "horizontal") || direction == "left" || direction == "right"
+		summary = fmt.Sprintf("scroll %d", delta)
 		if err := a.guardDesktop(); err != nil {
 			return nil, summary, err
 		}
@@ -352,6 +496,75 @@ func (a *App) dispatchBackend(ctx context.Context, action string, args map[strin
 		return res, summary, err
 	}
 	return nil, "", notSent("unknown_action", "unknown action %q", action)
+}
+
+// splitAppCommand separates an executable from its arguments. Quoted paths are
+// honored. For unquoted input the filesystem is the only reliable boundary:
+// the longest space-terminated prefix that exists as a file is the executable,
+// whatever extension it has - without it, "c:\tools\build.bat target.exe"
+// would be misread as one executable because the .exe sits in the argument.
+// When no prefix exists (the path may simply be wrong), a path separator
+// before the first space means a space-containing full path is likely, so the
+// first .exe boundary is preferred; simple command names such as "notepad
+// document.exe" still split at the first space as users expect.
+func splitAppCommand(app string) (exe, params string) {
+	app = strings.TrimSpace(app)
+	if app == "" {
+		return "", ""
+	}
+	if app[0] == '"' {
+		if rel := strings.IndexByte(app[1:], '"'); rel >= 0 {
+			end := rel + 1 // absolute index of the closing quote
+			return app[1:end], strings.TrimSpace(app[end+1:])
+		}
+	}
+	if existingFile(app) {
+		return app, ""
+	}
+	first, rest, hadSpace := strings.Cut(app, " ")
+	if !hadSpace {
+		return app, ""
+	}
+	rest = strings.TrimSpace(rest)
+	if strings.HasSuffix(strings.ToLower(first), ".exe") {
+		return first, rest
+	}
+	best := ""
+	for i := 0; i < len(app); i++ {
+		if app[i] != ' ' {
+			continue
+		}
+		if prefix := app[:i]; existingFile(prefix) {
+			best = prefix
+		}
+	}
+	if best != "" {
+		return best, strings.TrimSpace(app[len(best):])
+	}
+	if strings.ContainsAny(first, `\/`) {
+		lower := strings.ToLower(app)
+		for start := 0; start < len(lower); {
+			idx := strings.Index(lower[start:], ".exe")
+			if idx < 0 {
+				break
+			}
+			idx += start
+			end := idx + len(".exe")
+			if end == len(app) || app[end] == ' ' || app[end] == '\t' {
+				return app[:end], strings.TrimSpace(app[end:])
+			}
+			start = end
+		}
+	}
+	return first, rest
+}
+
+// existingFile reports whether path names an existing non-directory, so a
+// directory that happens to share a prefix with the command line is not
+// mistaken for the executable.
+func existingFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
 }
 
 func sameWindow(a, b *windowInfo) bool {

@@ -108,10 +108,10 @@ contract as DroidPod.
   version 2004+): it stays visible to you but renders black in
   `pc_screenshot`, even sitting visible in the background. As defense in
   depth, screenshot and input tools still refuse (`protected_ui`) while
-  the window is in the foreground. On older Windows versions where
-  capture exclusion is unavailable, WinPod prints a warning at startup
-  and instead refuses screenshots and input whenever the console is
-  visible and not minimized — minimize it after pairing there.
+  the window is in the foreground. On older Windows versions or terminal
+  hosts where capture exclusion is unavailable, WinPod prints a warning
+  at startup and instead refuses screenshots and input whenever the
+  console is visible and not minimized - minimize it after pairing there.
 - **Must stay running and logged in.** No Windows service, no auto-start
   (add a shortcut to `shell:startup` if you want it at sign-in). Sleep /
   hibernate pauses reachability until the PC wakes.
@@ -191,9 +191,10 @@ binary for registry introspection (Glama); desktop tools report
 - The console window is excluded from screen capture
   (`SetWindowDisplayAffinity` / `WDA_EXCLUDEFROMCAPTURE`), so a paired
   agent cannot screenshot the pairing code. If capture exclusion is
-  unavailable, screenshots and input are refused while the console is
-  visible. (This hole was caught in review by
-  [HyunSeob](https://github.com/HyunSeob), DroidPod's maintainer — thank you.)
+  unavailable (for example under a ConPTY terminal), screenshots and
+  input are refused while the console is visible. (This hole was caught
+  in review by [HyunSeob](https://github.com/HyunSeob), DroidPod's
+  maintainer — thank you.)
 - WinPod cannot drive a locked screen or UAC prompts, by design.
 
 Found a security issue? See [SECURITY.md](SECURITY.md).

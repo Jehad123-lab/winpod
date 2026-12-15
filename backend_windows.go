@@ -31,40 +31,44 @@ var (
 	shell32  = syscall.NewLazyDLL("shell32.dll")
 	ntdll    = syscall.NewLazyDLL("ntdll.dll")
 
-	procGetForegroundWindow    = user32.NewProc("GetForegroundWindow")
-	procGetWindowTextW         = user32.NewProc("GetWindowTextW")
-	procGetWindowThreadPID     = user32.NewProc("GetWindowThreadProcessId")
-	procGetWindowRect          = user32.NewProc("GetWindowRect")
-	procEnumWindows            = user32.NewProc("EnumWindows")
-	procIsWindowVisible        = user32.NewProc("IsWindowVisible")
-	procIsIconic               = user32.NewProc("IsIconic")
-	procSetWindowDisplayAff    = user32.NewProc("SetWindowDisplayAffinity")
-	procGetWindowDisplayAff    = user32.NewProc("GetWindowDisplayAffinity")
-	procGetSystemMetrics       = user32.NewProc("GetSystemMetrics")
-	procGetCursorPos           = user32.NewProc("GetCursorPos")
-	procSetCursorPos           = user32.NewProc("SetCursorPos")
-	procSendInput              = user32.NewProc("SendInput")
-	procGetDC                  = user32.NewProc("GetDC")
-	procReleaseDC              = user32.NewProc("ReleaseDC")
-	procOpenInputDesktop       = user32.NewProc("OpenInputDesktop")
-	procCloseDesktop           = user32.NewProc("CloseDesktop")
-	procGetUserObjectInfoW     = user32.NewProc("GetUserObjectInformationW")
-	procSetProcessDpiAwareCtx  = user32.NewProc("SetProcessDpiAwarenessContext")
-	procSetProcessDPIAware     = user32.NewProc("SetProcessDPIAware")
-	procCreateCompatibleDC     = gdi32.NewProc("CreateCompatibleDC")
-	procCreateCompatibleBitmap = gdi32.NewProc("CreateCompatibleBitmap")
-	procSelectObject           = gdi32.NewProc("SelectObject")
-	procBitBlt                 = gdi32.NewProc("BitBlt")
-	procGetDIBits              = gdi32.NewProc("GetDIBits")
-	procDeleteObject           = gdi32.NewProc("DeleteObject")
-	procDeleteDC               = gdi32.NewProc("DeleteDC")
-	procOpenProcess            = kernel32.NewProc("OpenProcess")
-	procCloseHandle            = kernel32.NewProc("CloseHandle")
-	procQueryFullProcessImage  = kernel32.NewProc("QueryFullProcessImageNameW")
-	procSetConsoleTitleW       = kernel32.NewProc("SetConsoleTitleW")
-	procGetConsoleWindow       = kernel32.NewProc("GetConsoleWindow")
-	procShellExecuteW          = shell32.NewProc("ShellExecuteW")
-	procRtlGetVersion          = ntdll.NewProc("RtlGetVersion")
+	procGetForegroundWindow   = user32.NewProc("GetForegroundWindow")
+	procGetWindowTextW        = user32.NewProc("GetWindowTextW")
+	procGetClassNameW         = user32.NewProc("GetClassNameW")
+	procGetWindowThreadPID    = user32.NewProc("GetWindowThreadProcessId")
+	procGetWindowRect         = user32.NewProc("GetWindowRect")
+	procGetAncestor           = user32.NewProc("GetAncestor")
+	procEnumWindows           = user32.NewProc("EnumWindows")
+	procIsWindowVisible       = user32.NewProc("IsWindowVisible")
+	procIsIconic              = user32.NewProc("IsIconic")
+	procSetWindowDisplayAff   = user32.NewProc("SetWindowDisplayAffinity")
+	procGetWindowDisplayAff   = user32.NewProc("GetWindowDisplayAffinity")
+	procGetSystemMetrics      = user32.NewProc("GetSystemMetrics")
+	procGetCursorPos          = user32.NewProc("GetCursorPos")
+	procSetCursorPos          = user32.NewProc("SetCursorPos")
+	procSendInput             = user32.NewProc("SendInput")
+	procGetDC                 = user32.NewProc("GetDC")
+	procReleaseDC             = user32.NewProc("ReleaseDC")
+	procOpenInputDesktop      = user32.NewProc("OpenInputDesktop")
+	procCloseDesktop          = user32.NewProc("CloseDesktop")
+	procGetUserObjectInfoW    = user32.NewProc("GetUserObjectInformationW")
+	procSetProcessDpiAwareCtx = user32.NewProc("SetProcessDpiAwarenessContext")
+	procSetProcessDPIAware    = user32.NewProc("SetProcessDPIAware")
+	procCreateCompatibleDC    = gdi32.NewProc("CreateCompatibleDC")
+	procSelectObject          = gdi32.NewProc("SelectObject")
+	procBitBlt                = gdi32.NewProc("BitBlt")
+	procStretchBlt            = gdi32.NewProc("StretchBlt")
+	procSetStretchBltMode     = gdi32.NewProc("SetStretchBltMode")
+	procCreateDIBSection      = gdi32.NewProc("CreateDIBSection")
+	procGdiFlush              = gdi32.NewProc("GdiFlush")
+	procDeleteObject          = gdi32.NewProc("DeleteObject")
+	procDeleteDC              = gdi32.NewProc("DeleteDC")
+	procOpenProcess           = kernel32.NewProc("OpenProcess")
+	procCloseHandle           = kernel32.NewProc("CloseHandle")
+	procQueryFullProcessImage = kernel32.NewProc("QueryFullProcessImageNameW")
+	procSetConsoleTitleW      = kernel32.NewProc("SetConsoleTitleW")
+	procGetConsoleWindow      = kernel32.NewProc("GetConsoleWindow")
+	procShellExecuteW         = shell32.NewProc("ShellExecuteW")
+	procRtlGetVersion         = ntdll.NewProc("RtlGetVersion")
 )
 
 func init() {
@@ -89,6 +93,50 @@ func platformSetConsoleTitle(title string) {
 // 2004 or later; older builds reject the value.
 const wdaExcludeFromCapture = 0x11
 
+func windowClassName(hwnd uintptr) string {
+	var buf [64]uint16
+	n, _, _ := procGetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if n == 0 || int(n) > len(buf) {
+		return ""
+	}
+	return syscall.UTF16ToString(buf[:int(n)])
+}
+
+// platformConsoleWindowState resolves the visible top-level window that owns
+// this console. With the classic console host it is the console window itself.
+// With ConPTY it is normally the hosting terminal window; the pseudo window in
+// between is invisible and must not be used for visibility decisions. Owner
+// traversal is optional for terminal hosts, so a pseudo-console whose owner
+// cannot be resolved is reported as unresolved and the desktop guard fails
+// closed instead of guessing from window titles.
+func platformConsoleWindowState() consoleWindowState {
+	hwnd, _, _ := procGetConsoleWindow.Call()
+	if hwnd == 0 {
+		return consoleWindowState{}
+	}
+	const gaRootOwner = 3
+	owner, _, _ := procGetAncestor.Call(hwnd, gaRootOwner)
+	if owner == 0 {
+		owner = hwnd
+	}
+	visibility := func(target uintptr) (bool, bool) {
+		visible, _, _ := procIsWindowVisible.Call(target)
+		minimized, _, _ := procIsIconic.Call(target)
+		return visible != 0, minimized != 0
+	}
+	class := windowClassName(hwnd)
+	if canExcludeConsoleWindowClass(class) {
+		visible, minimized := visibility(hwnd)
+		return consoleWindowState{Owner: hwnd, Visible: visible, Minimized: minimized}
+	}
+	if class == "PseudoConsoleWindow" && owner != hwnd {
+		if visible, minimized := visibility(owner); visible {
+			return consoleWindowState{Owner: owner, Visible: true, Minimized: minimized}
+		}
+	}
+	return consoleWindowState{Owner: hwnd, UnresolvedHost: true}
+}
+
 // platformExcludeConsoleFromCapture marks the console window — which shows
 // the pairing code — as excluded from screen capture, and reports whether
 // the exclusion is in effect (verified by reading the affinity back, so a
@@ -99,6 +147,9 @@ const wdaExcludeFromCapture = 0x11
 func platformExcludeConsoleFromCapture() bool {
 	hwnd, _, _ := procGetConsoleWindow.Call()
 	if hwnd == 0 {
+		return false
+	}
+	if !canExcludeConsoleWindowClass(windowClassName(hwnd)) {
 		return false
 	}
 	if r, _, _ := procSetWindowDisplayAff.Call(hwnd, wdaExcludeFromCapture); r == 0 {
@@ -164,6 +215,7 @@ func windowInfoFor(hwnd uintptr, cache map[int]string) windowInfo {
 		PID:       int(pid),
 		Bounds:    [4]int{int(rc.Left), int(rc.Top), int(rc.Right), int(rc.Bottom)},
 		Minimized: iconic != 0,
+		HWND:      hwnd,
 	}
 }
 
@@ -325,6 +377,10 @@ const (
 )
 
 func platformClick(x, y int, button string, double bool) error {
+	w, h := screenSize()
+	if !pointInPrimaryScreen(x, y, w, h) {
+		return notSent("invalid_argument", "click coordinates %d,%d are outside the primary display (%dx%d)", x, y, w, h)
+	}
 	var down, up uint32
 	switch button {
 	case "left":
@@ -356,8 +412,17 @@ func platformClick(x, y int, button string, double bool) error {
 }
 
 func platformScroll(x, y, delta int, horizontal bool) error {
-	if x >= 0 && y >= 0 {
-		_, _, _ = procSetCursorPos.Call(uintptr(int32(x)), uintptr(int32(y)))
+	if (x < 0) != (y < 0) {
+		return notSent("invalid_argument", "scroll needs both x and y, or neither")
+	}
+	if x >= 0 {
+		w, h := screenSize()
+		if !pointInPrimaryScreen(x, y, w, h) {
+			return notSent("invalid_argument", "scroll coordinates %d,%d are outside the primary display (%dx%d)", x, y, w, h)
+		}
+		if r, _, errno := procSetCursorPos.Call(uintptr(int32(x)), uintptr(int32(y))); r == 0 {
+			return notSent("input_failed", "SetCursorPos(%d,%d) failed: %v", x, y, errno)
+		}
 		time.Sleep(30 * time.Millisecond)
 	}
 	flags := uint32(mouseWheel)
@@ -371,32 +436,52 @@ func platformScroll(x, y, delta int, horizontal bool) error {
 // and any script. Newlines become Enter and tabs become Tab, since a literal
 // control character is not what a text field expects.
 func platformType(text string) error {
-	var inputs []input
+	const chunkSize = 512
+	inputs := make([]input, 0, chunkSize)
+	flush := func() error {
+		if len(inputs) == 0 {
+			return nil
+		}
+		if err := sendInputs(inputs); err != nil {
+			return err
+		}
+		inputs = inputs[:0]
+		return nil
+	}
+	queue := func(events ...input) error {
+		// Flush before appending so memory use stays bounded no matter how
+		// long the pasted text is. One rune produces at most four events.
+		if len(inputs)+len(events) > chunkSize {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+		inputs = append(inputs, events...)
+		return nil
+	}
 	for _, r := range text {
 		switch r {
 		case '\r':
 			continue
 		case '\n':
-			inputs = append(inputs, keyInput(vkReturn, 0, 0), keyInput(vkReturn, 0, keyUpFlag))
+			if err := queue(keyInput(vkReturn, 0, 0), keyInput(vkReturn, 0, keyUpFlag)); err != nil {
+				return err
+			}
 		case '\t':
-			inputs = append(inputs, keyInput(vkTab, 0, 0), keyInput(vkTab, 0, keyUpFlag))
+			if err := queue(keyInput(vkTab, 0, 0), keyInput(vkTab, 0, keyUpFlag)); err != nil {
+				return err
+			}
 		default:
 			for _, unit := range utf16.Encode([]rune{r}) {
-				inputs = append(inputs,
+				if err := queue(
 					keyInput(0, unit, keyUnicode),
-					keyInput(0, unit, keyUnicode|keyUpFlag))
+					keyInput(0, unit, keyUnicode|keyUpFlag)); err != nil {
+					return err
+				}
 			}
 		}
 	}
-	// SendInput in chunks so a long paste does not build one huge array.
-	for len(inputs) > 0 {
-		n := min(len(inputs), 512)
-		if err := sendInputs(inputs[:n]); err != nil {
-			return err
-		}
-		inputs = inputs[n:]
-	}
-	return nil
+	return flush()
 }
 
 var vkNames = map[string]uint16{
@@ -519,15 +604,13 @@ func shellOpen(target, params string) error {
 
 func platformOpenApp(app string) error {
 	// "notepad", "chrome" and full paths all resolve through the shell.
-	// A name with arguments ("code C:\\project") is split when the whole
-	// string is not an existing file.
-	if _, err := os.Stat(app); err != nil {
-		if exe, params, found := strings.Cut(app, " "); found && !strings.Contains(exe, " ") {
-			if err := shellOpen(exe, strings.TrimSpace(params)); err == nil {
-				return nil
-			}
-		}
+	exe, params := splitAppCommand(app)
+	err := shellOpen(exe, params)
+	if err == nil || exe == app {
+		return err
 	}
+	// Keep the old fallback for unusual executables that do not end in .exe:
+	// a no-argument path containing spaces may still be a real shell target.
 	return shellOpen(app, "")
 }
 
@@ -539,6 +622,8 @@ func platformOpenURL(url string) error {
 
 // platformScreenshot captures the primary display with GDI and returns the
 // same shape phone_screenshot does, so mcp.go can hand it over as an image.
+// The bitmap is captured at the returned image size rather than materializing
+// full-resolution pixel buffers and resizing them afterwards.
 func platformScreenshot(maxWidth, quality int) (map[string]any, error) {
 	w, h := screenSize()
 	if w <= 0 || h <= 0 {
@@ -556,6 +641,7 @@ func platformScreenshot(maxWidth, quality int) (map[string]any, error) {
 	if quality > 95 {
 		quality = 95
 	}
+	dw, dh := scaledScreenshotSize(w, h, maxWidth)
 
 	screenDC, _, _ := procGetDC.Call(0)
 	if screenDC == 0 {
@@ -567,113 +653,81 @@ func platformScreenshot(maxWidth, quality int) (map[string]any, error) {
 		return nil, &backendError{outcomeUnknown, "screenshot_failed", "CreateCompatibleDC failed"}
 	}
 	defer procDeleteDC.Call(memDC)
-	bmp, _, _ := procCreateCompatibleBitmap.Call(screenDC, uintptr(w), uintptr(h))
-	if bmp == 0 {
-		return nil, &backendError{outcomeUnknown, "screenshot_failed", "CreateCompatibleBitmap failed"}
+
+	// Capture into a DIB section rather than a device-dependent bitmap:
+	// BitBlt then writes into section memory the display driver itself mediates,
+	// and no GetDIBits copy into a caller-provided buffer is needed. That copy
+	// is not just overhead - VM display drivers (reproduced with the VirtualBox
+	// WDDM driver) silently fail GetDIBits when the target buffer sits high in
+	// the 64-bit address space, which Go heap allocations regularly do.
+	var bmi [40]byte // BITMAPINFOHEADER, top-down 32bpp
+	*(*uint32)(unsafe.Pointer(&bmi[0])) = 40
+	*(*int32)(unsafe.Pointer(&bmi[4])) = int32(dw)
+	*(*int32)(unsafe.Pointer(&bmi[8])) = int32(-dh)
+	*(*uint16)(unsafe.Pointer(&bmi[12])) = 1
+	*(*uint16)(unsafe.Pointer(&bmi[14])) = 32
+	var bits unsafe.Pointer
+	bmp, _, _ := procCreateDIBSection.Call(memDC, uintptr(unsafe.Pointer(&bmi[0])), 0,
+		uintptr(unsafe.Pointer(&bits)), 0, 0)
+	if bmp == 0 || bits == nil {
+		return nil, &backendError{outcomeUnknown, "screenshot_failed", "CreateDIBSection failed"}
 	}
 	defer procDeleteObject.Call(bmp)
 	old, _, _ := procSelectObject.Call(memDC, bmp)
+	if old == 0 {
+		return nil, &backendError{outcomeUnknown, "screenshot_failed", "SelectObject failed"}
+	}
+	restoreBitmap := func() {
+		if old != 0 {
+			_, _, _ = procSelectObject.Call(memDC, old)
+			old = 0
+		}
+	}
+
 	// SRCCOPY | CAPTUREBLT: include layered windows.
-	r, _, _ := procBitBlt.Call(memDC, 0, 0, uintptr(w), uintptr(h), screenDC, 0, 0, 0x00CC0020|0x40000000)
-	if r == 0 {
-		return nil, &backendError{outcomeUnknown, "screenshot_failed", "BitBlt failed"}
+	const copyBits = 0x00CC0020 | 0x40000000
+	var r uintptr
+	if dw == w && dh == h {
+		r, _, _ = procBitBlt.Call(memDC, 0, 0, uintptr(dw), uintptr(dh), screenDC, 0, 0, copyBits)
+	} else {
+		const halftone = 4
+		if oldMode, _, _ := procSetStretchBltMode.Call(memDC, halftone); oldMode == 0 {
+			restoreBitmap()
+			return nil, &backendError{outcomeUnknown, "screenshot_failed", "SetStretchBltMode failed"}
+		}
+		r, _, _ = procStretchBlt.Call(memDC, 0, 0, uintptr(dw), uintptr(dh), screenDC, 0, 0, uintptr(w), uintptr(h), copyBits)
+	}
+	// BitBlt and StretchBlt can be batched. Flush before reading the DIB memory
+	// directly, and use the flush result because errors from a batch flushed
+	// incidentally by another GDI call would not be reported.
+	flushed, _, _ := procGdiFlush.Call()
+	// Restore the original bitmap before every branch, including the capture
+	// failure path, so the deferred DeleteObject can actually delete the bitmap.
+	restoreBitmap()
+	if r == 0 || flushed == 0 {
+		return nil, &backendError{outcomeUnknown, "screenshot_failed", "screen capture failed"}
 	}
 
-	// BITMAPINFOHEADER, top-down 32bpp.
-	var bmi [40]byte
-	*(*uint32)(unsafe.Pointer(&bmi[0])) = 40
-	*(*int32)(unsafe.Pointer(&bmi[4])) = int32(w)
-	*(*int32)(unsafe.Pointer(&bmi[8])) = int32(-h)
-	*(*uint16)(unsafe.Pointer(&bmi[12])) = 1
-	*(*uint16)(unsafe.Pointer(&bmi[14])) = 32
-	pixels := make([]byte, w*h*4)
-	lines, _, _ := procGetDIBits.Call(memDC, bmp, 0, uintptr(h),
-		uintptr(unsafe.Pointer(&pixels[0])), uintptr(unsafe.Pointer(&bmi[0])), 0)
-	if old != 0 {
-		_, _, _ = procSelectObject.Call(memDC, old)
-	}
-	if int(lines) != h {
-		return nil, &backendError{outcomeUnknown, "screenshot_failed",
-			fmt.Sprintf("GetDIBits returned %d of %d lines", lines, h)}
-	}
-
-	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	// At 32bpp the rows are packed with no padding, so the section memory is
+	// exactly dw*dh*4 bytes of BGRA pixels in row order.
+	pixels := unsafe.Slice((*byte)(bits), dw*dh*4)
+	img := image.NewRGBA(image.Rect(0, 0, dw, dh))
 	for i := 0; i < len(pixels); i += 4 {
 		img.Pix[i+0] = pixels[i+2] // BGR(A) -> RGB
 		img.Pix[i+1] = pixels[i+1]
 		img.Pix[i+2] = pixels[i+0]
 		img.Pix[i+3] = 0xFF
 	}
-	out := img
-	if w > maxWidth {
-		out = resizeBilinear(img, maxWidth, h*maxWidth/w)
-	}
 	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, out, &jpeg.Options{Quality: quality}); err != nil {
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
 		return nil, &backendError{outcomeUnknown, "screenshot_failed", "JPEG encode failed: " + err.Error()}
 	}
-	b := out.Bounds()
 	return map[string]any{
 		"mime_type":     "image/jpeg",
 		"base64":        base64.StdEncoding.EncodeToString(buf.Bytes()),
 		"screen_width":  w,
 		"screen_height": h,
-		"image_width":   b.Dx(),
-		"image_height":  b.Dy(),
+		"image_width":   dw,
+		"image_height":  dh,
 	}, nil
-}
-
-// resizeBilinear scales down for the screenshot; nearest-neighbour makes
-// small text unreadable, which is the whole point of the image.
-func resizeBilinear(src *image.RGBA, dw, dh int) *image.RGBA {
-	if dw < 1 {
-		dw = 1
-	}
-	if dh < 1 {
-		dh = 1
-	}
-	sb := src.Bounds()
-	sw, sh := sb.Dx(), sb.Dy()
-	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
-	xRatio := float64(sw) / float64(dw)
-	yRatio := float64(sh) / float64(dh)
-	for y := 0; y < dh; y++ {
-		sy := (float64(y)+0.5)*yRatio - 0.5
-		y0 := int(sy)
-		fy := sy - float64(y0)
-		if y0 < 0 {
-			y0, fy = 0, 0
-		}
-		if y0 > sh-2 {
-			y0, fy = sh-2, 1
-		}
-		if sh == 1 {
-			y0, fy = 0, 0
-		}
-		for x := 0; x < dw; x++ {
-			sx := (float64(x)+0.5)*xRatio - 0.5
-			x0 := int(sx)
-			fx := sx - float64(x0)
-			if x0 < 0 {
-				x0, fx = 0, 0
-			}
-			if x0 > sw-2 {
-				x0, fx = sw-2, 1
-			}
-			if sw == 1 {
-				x0, fx = 0, 0
-			}
-			di := dst.PixOffset(x, y)
-			for c := 0; c < 3; c++ {
-				p00 := float64(src.Pix[src.PixOffset(x0, y0)+c])
-				p10 := float64(src.Pix[src.PixOffset(min(x0+1, sw-1), y0)+c])
-				p01 := float64(src.Pix[src.PixOffset(x0, min(y0+1, sh-1))+c])
-				p11 := float64(src.Pix[src.PixOffset(min(x0+1, sw-1), min(y0+1, sh-1))+c])
-				v := p00*(1-fx)*(1-fy) + p10*fx*(1-fy) + p01*(1-fx)*fy + p11*fx*fy
-				dst.Pix[di+c] = uint8(v + 0.5)
-			}
-			dst.Pix[di+3] = 0xFF
-		}
-	}
-	return dst
 }

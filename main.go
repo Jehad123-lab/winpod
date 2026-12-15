@@ -122,6 +122,12 @@ type App struct {
 	// bodyTimeout is how long a request body may take to arrive.
 	bodyTimeout time.Duration
 
+	// protectConsole is on for the networked server, whose console can show
+	// the pairing code and reads privileged commands on stdin. Stdio mode has
+	// neither, so the console-protection rules would only block legitimate
+	// control for no benefit there.
+	protectConsole bool
+
 	// paused is the kill switch set from the console: while it is on,
 	// /mcp, new authorizations and token requests are all refused.
 	paused atomic.Bool
@@ -148,6 +154,7 @@ func newApp(stateDir string) *App {
 		authCodes:            make(map[string]AuthCodeRecord),
 		now:                  time.Now,
 		bodyTimeout:          publicBodyTimeout,
+		protectConsole:       true,
 		mode:                 modeFunnel,
 		registrationsPerHour: defaultRegistrationsPerHour,
 	}
@@ -286,7 +293,7 @@ func main() {
 	if platformExcludeConsoleFromCapture() {
 		consoleCaptureExcluded.Store(true)
 	} else {
-		emit("WARNING: this window could not be excluded from screen capture (needs Windows 10 version 2004 or later). Keep it minimized after pairing; screenshots and input are refused while it is visible.")
+		emit("WARNING: this window could not be excluded from screen capture (requires Windows 10 version 2004 or later and the classic console host). Keep it minimized after pairing; screenshots and input are refused while it is visible.")
 	}
 
 	hostname := os.Getenv("TS_HOSTNAME")
