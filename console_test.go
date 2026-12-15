@@ -82,6 +82,10 @@ func TestHideReprintsLoginURLDuringSignin(t *testing.T) {
 	lastLoginURL.Store("https://login.tailscale.com/a/testabc")
 	t.Cleanup(func() { lastLoginURL.Store("") })
 
+	wipe := wipeConsoleScreen
+	wipeConsoleScreen = func() bool { return true }
+	t.Cleanup(func() { wipeConsoleScreen = wipe })
+
 	app := newApp(t.TempDir())
 	consolePairingVisible.Store(true)
 	app.hidePairingCode("display timeout")

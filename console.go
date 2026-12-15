@@ -125,6 +125,12 @@ func (a *App) revealPairingCode() {
 	})
 }
 
+// wipeConsoleScreen is the console buffer wipe, indirected so tests can
+// substitute it: a test process owns no real console on Windows, where the
+// Win32 buffer operation then always fails even though the logic around it
+// is platform-independent.
+var wipeConsoleScreen = platformClearConsole
+
 // hidePairingCode wipes the console buffer - scrollback included, so the
 // code cannot be scrolled back into view - and reprints the non-secret
 // status line. If the wipe fails (redirected output, uncooperative host)
@@ -139,7 +145,7 @@ func (a *App) hidePairingCode(reason string) {
 	if !consolePairingVisible.Load() {
 		return
 	}
-	if !platformClearConsole() {
+	if !wipeConsoleScreen() {
 		log.Printf("[console] could not wipe pairing code (%s); treating it as still visible", reason)
 		return
 	}
