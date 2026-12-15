@@ -208,7 +208,7 @@ var consoleCaptureExcluded atomic.Bool
 //     WinPod console window refuses screenshot and input until the owner
 //     minimizes it. If the hosting terminal cannot even be identified, the
 //     guard refuses instead of guessing.
-func checkDesktopGuard(info pcInfo, windows []windowInfo, captureExcluded bool, console consoleWindowState, click *clickTarget, screenshot bool) error {
+func checkDesktopGuard(info pcInfo, windows []windowInfo, captureExcluded bool, console consoleWindowState, click *clickTarget, screenshot bool, pairingVisible bool) error {
 	if info.Locked {
 		return notSent("device_locked", "the PC is locked; ask the user to unlock it")
 	}
@@ -231,23 +231,26 @@ func checkDesktopGuard(info pcInfo, windows []windowInfo, captureExcluded bool, 
 	// console stay refused: the console accepts privileged control commands
 	// (unlock, revoke, quit), so input must never reach it.
 	if isConsole(info.Foreground) && !info.Foreground.Minimized && !clickOutsideWindow(info.Foreground, click) {
-		return notSent("protected_ui", "the WinPod console is in the foreground; it shows the pairing code and is never read or touched")
+		return notSent("protected_ui", "the WinPod console is in the foreground; it accepts privileged control commands and may show the pairing code, so it is never read or touched")
 	}
 	if console.UnresolvedHost {
 		return notSent("protected_ui", "the terminal hosting the WinPod console cannot be identified, so the pairing code cannot be protected; restart WinPod in the classic console host or a terminal that exposes its owner window")
 	}
-	// The visibility fallback protects captures only. Input cannot leak the
-	// pairing code - it reaches the focused window, which the foreground
-	// refusal above already keeps away from the console - and allowing it is
-	// what lets the agent minimize a visible console itself instead of
-	// deadlocking remote control until the user intervenes.
-	if !captureExcluded && screenshot {
+	// The visibility fallback protects captures only, and only while the
+	// pairing code is actually on screen: a wiped console shows nothing a
+	// screenshot could leak, so restricting capture then would cost the user
+	// for no benefit. Input cannot leak the pairing code either way - it
+	// reaches the focused window, which the foreground refusal above already
+	// keeps away from the console - and allowing it is what lets the agent
+	// minimize a visible console itself instead of deadlocking remote control
+	// until the user intervenes.
+	if !captureExcluded && screenshot && pairingVisible {
 		if console.Owner != 0 && console.Visible && !console.Minimized {
-			return notSent("protected_ui", "the WinPod console is visible and this Windows version cannot exclude it from screen capture; ask the user to minimize it")
+			return notSent("protected_ui", "the pairing code is shown on the visible WinPod console; the owner can wait for it to hide, or an input click can minimize the console first")
 		}
 		for i := range windows {
 			if !windows[i].Minimized && isConsole(&windows[i]) {
-				return notSent("protected_ui", "the WinPod console is visible and this Windows version cannot exclude it from screen capture; ask the user to minimize it")
+				return notSent("protected_ui", "the pairing code is shown on the visible WinPod console; the owner can wait for it to hide, or an input click can minimize the console first")
 			}
 		}
 	}
@@ -304,7 +307,7 @@ func (a *App) guardDesktopInner(click *clickTarget, screenshot bool) error {
 	if !excluded {
 		windows = platformListWindows()
 	}
-	return checkDesktopGuard(platformStatus(), windows, excluded, platformConsoleWindowState(), click, screenshot)
+	return checkDesktopGuard(platformStatus(), windows, excluded, platformConsoleWindowState(), click, screenshot, consolePairingVisible.Load())
 }
 
 // callBackend runs one tool action against the local desktop. It replaces

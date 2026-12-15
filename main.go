@@ -319,6 +319,13 @@ func main() {
 
 	emit("WinPod starting (mode=%s). State directory: %s", mode, stateDir)
 	app.rotatePairingCode("this run")
+	// The first pairing can only be done in person, and before it no client
+	// exists that could screenshot the code - so it is safe and necessary to
+	// show it. With clients already paired, showing it would hand a read-only
+	// client the elevation secret on every restart.
+	if app.controlStatus().RegisteredCount == 0 {
+		app.revealPairingCode()
+	}
 	go app.serveConsole()
 
 	srv := &tsnet.Server{

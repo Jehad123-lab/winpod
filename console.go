@@ -4,20 +4,28 @@ import (
 	"bufio"
 	"crypto/rand"
 	"fmt"
+	"log"
 	"math/big"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 )
 
-// The console window is WinPod's screen: it shows the MCP URL and the
-// 6-digit pairing code, the way the DroidPod app shows them on the phone.
-// The pairing code is generated per run and rotated after every successful
-// approval, so a code that was ever visible cannot pair a second client.
-// The console window is excluded from screen capture at startup
-// (WDA_EXCLUDEFROMCAPTURE), so screenshots render it black wherever it
-// sits; where that is unavailable, screenshot and input tools refuse
-// while it is visible, and they always refuse while it is in the
-// foreground (see checkDesktopGuard).
+// The console window is WinPod's screen: it shows the MCP URL and, only
+// when needed, the 6-digit pairing code, the way the DroidPod app shows
+// them on the phone. The pairing code is generated per run and rotated
+// after every successful approval, so a code that was ever visible cannot
+// pair a second client.
+//
+// The code is not kept on screen: it is printed for the first pairing
+// (when no client exists that could screenshot it) and on demand via the
+// "code" command, and the console buffer is wiped as soon as an approval
+// consumes it or a short display timeout passes. While the code is shown,
+// screenshots refuse whenever the console window is visible; input always
+// refuses while the console is in the foreground because the console
+// accepts privileged control commands (see checkDesktopGuard).
 
 const consoleTitlePrefix = "WinPod"
 
@@ -42,9 +50,28 @@ func (a *App) currentPairingCode() (string, error) {
 	return a.codeValue, nil
 }
 
-// rotatePairingCode picks a fresh code and shows it in the console. Rotation
-// is serialized with validation so a request approved just before the rotation
-// cannot leave the old code usable afterwards.
+// consolePairingVisible records whether the pairing code is currently
+// printed in the console. Screenshots refuse while it is set and the
+// console window is visible (see checkDesktopGuard); it is the display
+// state that matters, not the window state alone.
+var consolePairingVisible atomic.Bool
+
+// pairingHide serializes the auto-hide timer: every reveal starts a new
+// generation, and a timer fires only if no newer reveal or hide happened.
+var pairingHide struct {
+	sync.Mutex
+	gen int
+}
+
+// pairingDisplayTimeout is how long an on-demand shown code stays on
+// screen before the console wipes it. Short enough that an owner walking
+// away mid-pairing does not leave a valid code exposed.
+const pairingDisplayTimeout = 2 * time.Minute
+
+// rotatePairingCode picks a fresh code. It does not print it: a valid
+// code left on screen could be screenshotted by an already-paired read-only
+// client and reused to approve its own elevation before rotation. Use
+// revealPairingCode when the owner actually needs to see it.
 func (a *App) rotatePairingCode(reason string) {
 	a.pairingMu.Lock()
 	a.codeMu.Lock()
@@ -59,8 +86,55 @@ func (a *App) rotatePairingCode(reason string) {
 	a.codeValue = code
 	a.codeMu.Unlock()
 	a.pairingMu.Unlock()
-	emit("Pairing code (%s): %s %s", reason, code[:3], code[3:])
+	emit("Pairing code rotated (%s). Type \"code\" to show it.", reason)
+}
+
+// revealPairingCode prints the current code for the owner and arms the
+// auto-hide timer. While it is on screen, consolePairingVisible makes the
+// capture guard refuse screenshots of the visible console.
+func (a *App) revealPairingCode() {
+	code, err := a.currentPairingCode()
+	if err != nil {
+		return
+	}
+	emit("Pairing code: %s %s", code[:3], code[3:])
 	emit("Enter it only on the WinPod consent page when pairing a client. Never send it to the agent.")
+	consolePairingVisible.Store(true)
+	pairingHide.Lock()
+	pairingHide.gen++
+	gen := pairingHide.gen
+	pairingHide.Unlock()
+	time.AfterFunc(pairingDisplayTimeout, func() {
+		pairingHide.Lock()
+		current := pairingHide.gen
+		pairingHide.Unlock()
+		if gen == current && consolePairingVisible.Load() {
+			a.hidePairingCode("display timeout")
+		}
+	})
+}
+
+// hidePairingCode wipes the console buffer - scrollback included, so the
+// code cannot be scrolled back into view - and reprints the non-secret
+// status line. If the wipe fails (redirected output, uncooperative host)
+// the visible flag stays set, so the capture guard keeps refusing instead
+// of trusting a screen that still shows the code.
+func (a *App) hidePairingCode(reason string) {
+	if !consolePairingVisible.Load() {
+		return
+	}
+	if !platformClearConsole() {
+		log.Printf("[console] could not wipe pairing code (%s); treating it as still visible", reason)
+		return
+	}
+	pairingHide.Lock()
+	pairingHide.gen++
+	pairingHide.Unlock()
+	consolePairingVisible.Store(false)
+	emit("Pairing code hidden (%s). Type \"code\" to show it again.", reason)
+	if a.publicBase != "" {
+		emit("MCP URL: %s/mcp", a.publicBase)
+	}
 }
 
 // printReadyBanner is the block the owner copies from: MCP URL plus code.
@@ -70,15 +144,14 @@ func (a *App) printReadyBanner() {
 	if a.publicBase != "" {
 		emit("MCP URL: %s/mcp", a.publicBase)
 	}
-	if code, err := a.currentPairingCode(); err == nil {
-		emit("Pairing code: %s %s", code[:3], code[3:])
+	if consolePairingVisible.Load() {
+		if code, err := a.currentPairingCode(); err == nil {
+			emit("Pairing code: %s %s", code[:3], code[3:])
+		}
+	} else {
+		emit("Pairing code hidden. Type \"code\" to show it when pairing a client.")
 	}
 	emit("Keep this window open. Type \"help\" for commands (pause, revoke-all, code, ...).")
-	if consoleCaptureExcluded.Load() {
-		emit("Tip: minimize this window after pairing so agents see your whole desktop. (It is excluded from screenshots either way.)")
-	} else {
-		emit("Tip: minimize this window after pairing — screenshots and input are refused while it is visible.")
-	}
 	emit("")
 }
 
@@ -115,11 +188,10 @@ func (a *App) serveConsole() {
 				emit("  %s  %q", c.ClientID, c.ClientName)
 			}
 		case "code":
-			if code, err := a.currentPairingCode(); err == nil {
-				emit("Pairing code: %s %s", code[:3], code[3:])
-			}
+			a.revealPairingCode()
 		case "rotate":
 			a.rotatePairingCode("rotated by owner")
+			a.revealPairingCode()
 		case "pause":
 			a.setPaused(true)
 			emit("Paused: /mcp, new authorizations and token requests are refused until \"resume\".")
