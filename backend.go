@@ -186,28 +186,30 @@ func marshalMap(m map[string]any) (json.RawMessage, error) {
 // (SetWindowDisplayAffinity with WDA_EXCLUDEFROMCAPTURE on Windows; see
 // platformExcludeConsoleFromCapture). When it is set, BitBlt renders the
 // console black, so a background console cannot leak the pairing code into
-// a pc_screenshot. When it is not set (older Windows, no console window),
-// checkDesktopGuard falls back to refusing while the console is visible.
+// a pc_screenshot. When it is not set, checkDesktopGuard instead refuses
+// captures while the pairing code is shown on a visible console.
 var consoleCaptureExcluded atomic.Bool
 
 // checkDesktopGuard refuses screen reads and inputs that must not happen:
-// while the PC is locked, and whenever WinPod's own console (which shows
-// the pairing code) could be read or touched. This is the PC counterpart
-// of DroidPod's protected_ui rule: the pairing code must never reach a
-// client.
+// while the PC is locked, and whenever WinPod's own console could expose
+// the pairing code or receive privileged control commands. This is the PC
+// counterpart of DroidPod's protected_ui rule: the pairing code must never
+// reach a client.
 //
 // Unlike Android's single-app screen, a visible non-minimized console in
 // the background is still captured by BitBlt, so a foreground-only check
 // is not enough on Windows. Two layers cover it:
 //
-//   - Capture exclusion (preferred): the console is marked
+//   - Capture exclusion (preferred when available): the console is marked
 //     WDA_EXCLUDEFROMCAPTURE at startup and renders black in screenshots
 //     wherever it sits. The foreground refusal below stays as defense in
 //     depth, so input can never be typed into the console either.
-//   - Fallback (exclusion unavailable): any visible, non-minimized
-//     WinPod console window refuses screenshot and input until the owner
-//     minimizes it. If the hosting terminal cannot even be identified, the
-//     guard refuses instead of guessing.
+//   - Pairing visibility fallback: while the pairing code is shown, any
+//     visible, non-minimized WinPod console refuses screenshots. Input is
+//     not refused merely because the console is visible; it is refused
+//     while the console is foreground because the console accepts
+//     privileged commands. If the hosting terminal cannot even be
+//     identified, the guard refuses instead of guessing.
 func checkDesktopGuard(info pcInfo, windows []windowInfo, captureExcluded bool, console consoleWindowState, click *clickTarget, screenshot bool, pairingVisible bool) error {
 	if info.Locked {
 		return notSent("device_locked", "the PC is locked; ask the user to unlock it")
@@ -274,8 +276,8 @@ func clickOutsideWindow(w *windowInfo, click *clickTarget) bool {
 }
 
 // guardDesktop applies checkDesktopGuard to the live desktop. The window
-// list is only enumerated when capture exclusion is unavailable, since
-// that is the only case that needs it.
+// list is only enumerated when the pairing-code visibility fallback can
+// need it.
 func (a *App) guardDesktop() error {
 	return a.guardDesktopInner(nil, false)
 }
@@ -303,11 +305,12 @@ func (a *App) guardDesktopInner(click *clickTarget, screenshot bool) error {
 		return nil
 	}
 	excluded := consoleCaptureExcluded.Load()
+	pairingVisible := consolePairingVisible.Load()
 	var windows []windowInfo
-	if !excluded {
+	if !excluded && pairingVisible {
 		windows = platformListWindows()
 	}
-	return checkDesktopGuard(platformStatus(), windows, excluded, platformConsoleWindowState(), click, screenshot, consolePairingVisible.Load())
+	return checkDesktopGuard(platformStatus(), windows, excluded, platformConsoleWindowState(), click, screenshot, pairingVisible)
 }
 
 // callBackend runs one tool action against the local desktop. It replaces

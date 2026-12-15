@@ -188,13 +188,13 @@ func platformConsoleWindowState() consoleWindowState {
 	return consoleWindowState{Owner: hwnd, UnresolvedHost: true}
 }
 
-// platformExcludeConsoleFromCapture marks the console window — which shows
-// the pairing code — as excluded from screen capture, and reports whether
-// the exclusion is in effect (verified by reading the affinity back, so a
-// silent no-op is not mistaken for protection). A visible background
-// console would otherwise be captured by BitBlt and could leak the pairing
-// code to a pc:read client. On failure the caller warns the owner and
-// checkDesktopGuard falls back to refusing while the console is visible.
+// platformExcludeConsoleFromCapture marks the console window - which can
+// show the pairing code - as excluded from screen capture, and reports
+// whether the exclusion is in effect (verified by reading the affinity
+// back, so a silent no-op is not mistaken for protection). A visible
+// background console would otherwise be captured by BitBlt and could leak
+// the pairing code to a pc:read client. On failure the caller warns the
+// owner and checkDesktopGuard refuses captures while the code is visible.
 func platformExcludeConsoleFromCapture() bool {
 	hwnd, _, _ := procGetConsoleWindow.Call()
 	if hwnd == 0 {

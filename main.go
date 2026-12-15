@@ -286,14 +286,15 @@ func main() {
 		return
 	}
 	platformSetConsoleTitle(consoleTitlePrefix + " - keep this window open")
-	// Exclude the console from screen capture before any pairing code is
-	// printed, so a screenshot can never contain it — even with the
-	// console visible in the background. If this Windows version cannot
-	// do that, warn and let checkDesktopGuard refuse while it is visible.
+	// Try to exclude the console from screen capture before any pairing
+	// code can be printed. This is best-effort hardening rather than the
+	// primary protection: console windows can belong to a separate console
+	// host and reject the affinity. The desktop guard tracks whether the
+	// pairing code is actually visible.
 	if platformExcludeConsoleFromCapture() {
 		consoleCaptureExcluded.Store(true)
 	} else {
-		emit("WARNING: this window could not be excluded from screen capture (requires Windows 10 version 2004 or later and the classic console host). Keep it minimized after pairing; screenshots and input are refused while it is visible.")
+		emit("WARNING: this window could not be excluded from screen capture. While a pairing code is shown, screenshots are refused if it is visible; input is refused while it is focused. Minimize it when not pairing.")
 	}
 
 	hostname := os.Getenv("TS_HOSTNAME")

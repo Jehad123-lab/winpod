@@ -248,10 +248,11 @@ func TestScaledScreenshotSize(t *testing.T) {
 	}
 }
 
-// The desktop guard keeps the pairing code out of screenshots and input:
-// locked PC, console in the foreground, and — when capture exclusion is
-// unavailable — a visible background console all refuse. A minimized
-// console, or a visible one excluded from capture, is fine.
+// The desktop guard keeps the pairing code out of screenshots and keeps
+// input away from the privileged console: a locked PC or foreground
+// console refuses, while a visible background console showing the code
+// refuses captures only. A minimized console, hidden code, or capture
+// exclusion is fine.
 func TestDesktopGuard(t *testing.T) {
 	console := windowInfo{Title: "WinPod - keep this window open", Process: "winpod.exe", HWND: 41}
 	boundedConsole := windowInfo{Title: "WinPod - keep this window open", Process: "winpod.exe", HWND: 43, Bounds: [4]int{100, 100, 500, 400}}

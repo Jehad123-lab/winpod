@@ -18,10 +18,12 @@ and steps to reproduce. You should get a response within a few days.
   the PC; codes rotate every run and after every pairing.
 - Tokens stored hashed in `%APPDATA%\WinPod`.
 - `pc:read` / `pc:control` scopes enforced server-side.
-- Console window excluded from screen capture
-  (`WDA_EXCLUDEFROMCAPTURE`) so the pairing code cannot be screenshotted;
-  if exclusion is unavailable (for example under a ConPTY terminal),
-  capture/input are refused while the console is visible.
+- Pairing codes are hidden by default, shown only when needed, and wiped
+  after approval or a short timeout. While a code is visible, captures
+  refuse if the console is visible; input refuses while the console is
+  focused. `WDA_EXCLUDEFROMCAPTURE` is attempted as defense in depth but
+  is not the primary protection because terminal/console-host ownership
+  can make it unavailable.
 - Locked screens and UAC prompts cannot be driven.
 
 Only the latest release is supported with security fixes.
