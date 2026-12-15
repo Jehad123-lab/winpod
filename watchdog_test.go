@@ -81,6 +81,9 @@ func TestWatchdogOfflineRebindThenRestart(t *testing.T) {
 	if rebinds != 1 || restarts != 0 {
 		t.Fatalf("at 60s offline: rebinds=%d restarts=%d, want 1/0", rebinds, restarts)
 	}
+	if got := len(wd.recheck); got != 1 {
+		t.Fatalf("rebind pending rechecks = %d, want 1", got)
+	}
 
 	// At 90s offline -> still only 1 rebind, no restart yet.
 	clock.t = clock.t.Add(30 * time.Second)
