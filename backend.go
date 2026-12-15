@@ -33,6 +33,45 @@ func notSent(code, format string, args ...any) *backendError {
 	return &backendError{outcomeNotSent, code, fmt.Sprintf(format, args...)}
 }
 
+// desktopOps is the seam between the tool dispatch layer and the real
+// desktop backend. The production App uses liveDesktopOps, which routes to
+// the platform implementations; tests substitute a deterministic fake so
+// the suite never injects real input into the host desktop and does not
+// depend on which platform it runs on.
+type desktopOps interface {
+	status() pcInfo
+	listWindows() []windowInfo
+	screenshot(maxWidth, quality int) (map[string]any, error)
+	consoleWindowState() consoleWindowState
+	click(x, y int, button string, double bool) error
+	scroll(x, y, delta int, horizontal bool) error
+	typeText(text string) error
+	key(combo string) error
+	openApp(app string) error
+	openURL(url string) error
+}
+
+type liveDesktopOps struct{}
+
+func (liveDesktopOps) status() pcInfo            { return platformStatus() }
+func (liveDesktopOps) listWindows() []windowInfo { return platformListWindows() }
+func (liveDesktopOps) consoleWindowState() consoleWindowState {
+	return platformConsoleWindowState()
+}
+func (liveDesktopOps) screenshot(maxWidth, quality int) (map[string]any, error) {
+	return platformScreenshot(maxWidth, quality)
+}
+func (liveDesktopOps) click(x, y int, button string, double bool) error {
+	return platformClick(x, y, button, double)
+}
+func (liveDesktopOps) scroll(x, y, delta int, horizontal bool) error {
+	return platformScroll(x, y, delta, horizontal)
+}
+func (liveDesktopOps) typeText(text string) error { return platformType(text) }
+func (liveDesktopOps) key(combo string) error     { return platformKey(combo) }
+func (liveDesktopOps) openApp(app string) error   { return platformOpenApp(app) }
+func (liveDesktopOps) openURL(url string) error   { return platformOpenURL(url) }
+
 // windowInfo is one top-level window, as pc_list_windows reports it.
 type windowInfo struct {
 	Title      string  `json:"title"`
@@ -115,13 +154,13 @@ func scaledScreenshotSize(w, h, maxWidth int) (int, int) {
 
 var screenshotMu sync.Mutex
 
-func captureScreenshot(guard func() error, maxWidth, quality int) (map[string]any, error) {
+func captureScreenshot(ops desktopOps, guard func() error, maxWidth, quality int) (map[string]any, error) {
 	screenshotMu.Lock()
 	defer screenshotMu.Unlock()
 	if err := guard(); err != nil {
 		return nil, err
 	}
-	return platformScreenshot(maxWidth, quality)
+	return ops.screenshot(maxWidth, quality)
 }
 
 // lastAction is one delivered (or attempted) input, for pc_status. It never
@@ -299,7 +338,7 @@ func (a *App) guardDesktopInner(click *clickTarget, screenshot bool) error {
 		// terminal whose ConPTY owner cannot be resolved they would otherwise
 		// refuse every input and capture for no benefit. The locked-desktop
 		// rule is not console-specific and still holds.
-		if platformStatus().Locked {
+		if a.desktop.status().Locked {
 			return notSent("device_locked", "the PC is locked; ask the user to unlock it")
 		}
 		return nil
@@ -308,9 +347,9 @@ func (a *App) guardDesktopInner(click *clickTarget, screenshot bool) error {
 	pairingVisible := consolePairingVisible.Load()
 	var windows []windowInfo
 	if !excluded && pairingVisible {
-		windows = platformListWindows()
+		windows = a.desktop.listWindows()
 	}
-	return checkDesktopGuard(platformStatus(), windows, excluded, platformConsoleWindowState(), click, screenshot, pairingVisible)
+	return checkDesktopGuard(a.desktop.status(), windows, excluded, a.desktop.consoleWindowState(), click, screenshot, pairingVisible)
 }
 
 // callBackend runs one tool action against the local desktop. It replaces
@@ -349,21 +388,21 @@ func (a *App) dispatchBackend(ctx context.Context, action string, args map[strin
 		res, err := a.backendStatus()
 		return res, "", err
 	case "screenshot":
-		shot, err := captureScreenshot(a.guardDesktopCapture, argInt(args, "max_width", 1280), argInt(args, "quality", 75))
+		shot, err := captureScreenshot(a.desktop, a.guardDesktopCapture, argInt(args, "max_width", 1280), argInt(args, "quality", 75))
 		if err != nil {
 			return nil, "", err
 		}
 		res, err := marshalMap(shot)
 		return res, "", err
 	case "list_windows":
-		wins := platformListWindows()
+		wins := a.desktop.listWindows()
 		if wins == nil {
 			wins = []windowInfo{}
 		}
 		res, err := marshalMap(map[string]any{"windows": wins, "count": len(wins)})
 		return res, "", err
 	case "wait":
-		res, err := backendWait(ctx, args)
+		res, err := a.backendWait(ctx, args)
 		return res, "", err
 	case "click":
 		x, y := argInt(args, "x", -1), argInt(args, "y", -1)
@@ -379,12 +418,12 @@ func (a *App) dispatchBackend(ctx context.Context, action string, args map[strin
 		if err := a.guardDesktopClick(&clickTarget{x, y}); err != nil {
 			return nil, summary, err
 		}
-		if err := platformClick(x, y, button, double); err != nil {
+		if err := a.desktop.click(x, y, button, double); err != nil {
 			return nil, summary, err
 		}
 		res, err := marshalMap(map[string]any{
 			"outcome": outcomeSent, "x": x, "y": y, "button": button,
-			"double_click": double, "foreground": foregroundSummary(),
+			"double_click": double, "foreground": a.foregroundSummary(),
 		})
 		return res, summary, err
 	case "type":
@@ -398,18 +437,18 @@ func (a *App) dispatchBackend(ctx context.Context, action string, args map[strin
 			return nil, summary, err
 		}
 		if text != "" {
-			if err := platformType(text); err != nil {
+			if err := a.desktop.typeText(text); err != nil {
 				return nil, summary, err
 			}
 		}
 		if submit {
-			if err := platformKey("enter"); err != nil {
+			if err := a.desktop.key("enter"); err != nil {
 				return nil, summary, err
 			}
 		}
 		res, err := marshalMap(map[string]any{
 			"outcome": outcomeSent, "chars": len([]rune(text)), "submit": submit,
-			"foreground": foregroundSummary(),
+			"foreground": a.foregroundSummary(),
 		})
 		return res, summary, err
 	case "key":
@@ -421,11 +460,11 @@ func (a *App) dispatchBackend(ctx context.Context, action string, args map[strin
 		if err := a.guardDesktop(); err != nil {
 			return nil, summary, err
 		}
-		if err := platformKey(combo); err != nil {
+		if err := a.desktop.key(combo); err != nil {
 			return nil, summary, err
 		}
 		res, err := marshalMap(map[string]any{
-			"outcome": outcomeSent, "key": combo, "foreground": foregroundSummary(),
+			"outcome": outcomeSent, "key": combo, "foreground": a.foregroundSummary(),
 		})
 		return res, summary, err
 	case "scroll":
@@ -457,7 +496,7 @@ func (a *App) dispatchBackend(ctx context.Context, action string, args map[strin
 		if err := a.guardDesktop(); err != nil {
 			return nil, summary, err
 		}
-		if err := platformScroll(x, y, delta, horizontal); err != nil {
+		if err := a.desktop.scroll(x, y, delta, horizontal); err != nil {
 			return nil, summary, err
 		}
 		res, err := marshalMap(map[string]any{"outcome": outcomeSent, "delta": delta, "horizontal": horizontal})
@@ -471,11 +510,11 @@ func (a *App) dispatchBackend(ctx context.Context, action string, args map[strin
 		if err := a.guardDesktop(); err != nil {
 			return nil, summary, err
 		}
-		before := platformStatus().Foreground
-		if err := platformOpenApp(app); err != nil {
+		before := a.desktop.status().Foreground
+		if err := a.desktop.openApp(app); err != nil {
 			return nil, summary, err
 		}
-		after := waitForegroundChange(before, 3*time.Second)
+		after := a.waitForegroundChange(before, 3*time.Second)
 		res, err := marshalMap(map[string]any{
 			"outcome": outcomeSent, "app": app, "launched": true,
 			"app_changed": !sameWindow(before, after), "foreground": windowSummary(after),
@@ -490,11 +529,11 @@ func (a *App) dispatchBackend(ctx context.Context, action string, args map[strin
 		if err := a.guardDesktop(); err != nil {
 			return nil, summary, err
 		}
-		before := platformStatus().Foreground
-		if err := platformOpenURL(rawURL); err != nil {
+		before := a.desktop.status().Foreground
+		if err := a.desktop.openURL(rawURL); err != nil {
 			return nil, summary, err
 		}
-		after := waitForegroundChange(before, 3*time.Second)
+		after := a.waitForegroundChange(before, 3*time.Second)
 		res, err := marshalMap(map[string]any{
 			"outcome": outcomeSent, "launched": true,
 			"app_changed": !sameWindow(before, after), "foreground": windowSummary(after),
@@ -589,15 +628,15 @@ func windowSummary(w *windowInfo) map[string]any {
 
 // foregroundSummary reports the foreground window after a short settle, so
 // an input result says what it led to.
-func foregroundSummary() map[string]any {
+func (a *App) foregroundSummary() map[string]any {
 	time.Sleep(300 * time.Millisecond)
-	return windowSummary(platformStatus().Foreground)
+	return windowSummary(a.desktop.status().Foreground)
 }
 
-func waitForegroundChange(before *windowInfo, budget time.Duration) *windowInfo {
+func (a *App) waitForegroundChange(before *windowInfo, budget time.Duration) *windowInfo {
 	deadline := time.Now().Add(budget)
 	for {
-		now := platformStatus().Foreground
+		now := a.desktop.status().Foreground
 		if !sameWindow(before, now) || time.Now().After(deadline) {
 			return now
 		}
@@ -608,7 +647,7 @@ func waitForegroundChange(before *windowInfo, budget time.Duration) *windowInfo 
 // backendWait mirrors phone_wait's basics: wait until a window whose title
 // contains the text exists (or is in the foreground), or the timeout runs
 // out. It never polls faster than the desktop changes.
-func backendWait(ctx context.Context, args map[string]any) (json.RawMessage, error) {
+func (a *App) backendWait(ctx context.Context, args map[string]any) (json.RawMessage, error) {
 	text := argString(args, "text")
 	timeoutMs := argInt(args, "timeout_ms", 5000)
 	if timeoutMs < 0 {
@@ -624,7 +663,7 @@ func backendWait(ctx context.Context, args map[string]any) (json.RawMessage, err
 		if text == "" {
 			matched = true
 		} else {
-			for _, w := range platformListWindows() {
+			for _, w := range a.desktop.listWindows() {
 				if strings.Contains(strings.ToLower(w.Title), strings.ToLower(text)) {
 					matched = true
 					break
@@ -636,7 +675,7 @@ func backendWait(ctx context.Context, args map[string]any) (json.RawMessage, err
 				"matched":          matched,
 				"budget_exhausted": !matched,
 				"waited_ms":        time.Since(started).Milliseconds(),
-				"foreground":       windowSummary(platformStatus().Foreground),
+				"foreground":       windowSummary(a.desktop.status().Foreground),
 			})
 		}
 		select {
@@ -650,7 +689,7 @@ func backendWait(ctx context.Context, args map[string]any) (json.RawMessage, err
 // backendStatus is pc_status: machine, screen, foreground window, network
 // mode and the recent inputs, in the shape phone_status established.
 func (a *App) backendStatus() (json.RawMessage, error) {
-	info := platformStatus()
+	info := a.desktop.status()
 	m := map[string]any{
 		"hostname":     info.Hostname,
 		"os":           platformOSName,

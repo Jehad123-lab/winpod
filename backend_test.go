@@ -36,7 +36,7 @@ func TestToolListMatchesSpecs(t *testing.T) {
 // A read-only token must never reach a mutating tool, even by calling it
 // directly without listing it first.
 func TestReadOnlyTokenCannotControl(t *testing.T) {
-	app := newApp(t.TempDir())
+	app := newTestOnlyApp(t)
 	ctx := withCaller(context.Background(), rpcCaller{ClientID: "c1", Scope: scopeRead})
 	resp := app.handleRPC(ctx, map[string]any{
 		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -50,7 +50,7 @@ func TestReadOnlyTokenCannotControl(t *testing.T) {
 
 // Invalid arguments are rejected before delivery, on any platform.
 func TestBackendRejectsBadArgs(t *testing.T) {
-	app := newApp(t.TempDir())
+	app := newTestOnlyApp(t)
 	cases := []struct {
 		action string
 		args   map[string]any
@@ -187,7 +187,7 @@ func TestSplitAppCommand(t *testing.T) {
 // The networked server protects its console by default; stdio mode opts out
 // because it never prints a pairing code nor reads privileged console commands.
 func TestConsoleProtectionDefault(t *testing.T) {
-	app := newApp(t.TempDir())
+	app := newTestOnlyApp(t)
 	if !app.protectConsole {
 		t.Fatal("networked app must protect the console by default")
 	}
@@ -195,7 +195,7 @@ func TestConsoleProtectionDefault(t *testing.T) {
 
 // pc_status answers on any platform and carries the fields agents rely on.
 func TestBackendStatusShape(t *testing.T) {
-	app := newApp(t.TempDir())
+	app := newTestOnlyApp(t)
 	raw, err := app.callBackend(context.Background(), "status", nil, rpcCaller{})
 	if err != nil {
 		t.Fatal(err)
@@ -213,7 +213,7 @@ func TestBackendStatusShape(t *testing.T) {
 
 // pc_wait times out honestly when nothing matches.
 func TestBackendWaitTimeout(t *testing.T) {
-	app := newApp(t.TempDir())
+	app := newTestOnlyApp(t)
 	start := time.Now()
 	raw, err := app.callBackend(context.Background(), "wait",
 		map[string]any{"text": "no-such-window-title-xyz", "timeout_ms": 300.0}, rpcCaller{})
@@ -319,7 +319,7 @@ func TestDesktopGuard(t *testing.T) {
 
 // The pairing code rotates: the old code stops working immediately.
 func TestPairingCodeRotation(t *testing.T) {
-	app := newApp(t.TempDir())
+	app := newTestOnlyApp(t)
 	app.rotatePairingCode("test")
 	first, err := app.currentPairingCode()
 	if err != nil || !isSixDigits(first) {
@@ -342,7 +342,7 @@ func TestPairingCodeRotation(t *testing.T) {
 // installed its replacement. This is what keeps overlapping approval requests
 // from reusing the code they all read.
 func TestPairingCodeConsumedBeforeRotation(t *testing.T) {
-	app := newApp(t.TempDir())
+	app := newTestOnlyApp(t)
 	app.rotatePairingCode("test")
 	code, err := app.currentPairingCode()
 	if err != nil {
@@ -364,7 +364,7 @@ func TestPairingCodeConsumedBeforeRotation(t *testing.T) {
 
 // Revoke-all and pause keep their DroidPod meaning without the app.
 func TestRevokeAllAndPause(t *testing.T) {
-	app := newApp(t.TempDir())
+	app := newTestOnlyApp(t)
 	app.mu.Lock()
 	app.state.Clients["c1"] = OAuthClient{ClientID: "c1", ClientName: "Agent"}
 	app.state.Tokens[tokenHash("secret-token")] = TokenRecord{ClientID: "c1", Scope: scopeFull}

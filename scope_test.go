@@ -39,7 +39,7 @@ func TestNormalizeScope(t *testing.T) {
 // A token approved for pc:read alone lists and reaches only the reading
 // tools. Nothing that changes the PC gets as far as the backend.
 func TestReadOnlyScopeCannotControl(t *testing.T) {
-	app := newApp(t.TempDir())
+	app := newTestOnlyApp(t)
 	reader := withCaller(context.Background(), rpcCaller{ClientID: "client_r", ClientName: "Reader", Scope: scopeRead})
 	driver := withCaller(context.Background(), rpcCaller{ClientID: "client_d", ClientName: "Driver", Scope: scopeFull})
 
