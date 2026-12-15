@@ -46,13 +46,14 @@ func redirectOutputToStderr() {
 
 func runStdio() error {
 	redirectOutputToStderr()
-	stateDir := stateDirFor()
-	if err := os.MkdirAll(stateDir, 0700); err != nil {
-		return fmt.Errorf("cannot create state directory %s: %w", stateDir, err)
+	stateDir, err := os.MkdirTemp("", "winpod-stdio-state-")
+	if err != nil {
+		return fmt.Errorf("cannot create temporary stdio state directory: %w", err)
 	}
+	defer os.RemoveAll(stateDir)
 	app := newApp(stateDir)
 	app.setPaused(os.Getenv("WINPOD_PAUSED") == "1")
-	log.Printf("WinPod stdio MCP server ready (state: %s)", stateDir)
+	log.Printf("WinPod stdio MCP server ready (temporary state)")
 	return serveStdio(context.Background(), os.Stdin, os.Stdout, app)
 }
 
