@@ -167,6 +167,30 @@ func TestPairingCodeRotation(t *testing.T) {
 	}
 }
 
+// A successful validation consumes the code even before the approval path has
+// installed its replacement. This is what keeps overlapping approval requests
+// from reusing the code they all read.
+func TestPairingCodeConsumedBeforeRotation(t *testing.T) {
+	app := newApp(t.TempDir())
+	app.rotatePairingCode("test")
+	code, err := app.currentPairingCode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, _ := app.checkPairingCode(code); res != pairingOK {
+		t.Fatalf("current code rejected: %v", res)
+	}
+	if res, _ := app.checkPairingCode(code); res != pairingUnavailable {
+		t.Fatalf("consumed code before rotation: %v, want pairingUnavailable", res)
+	}
+	app.rotatePairingCode("test")
+	if replacement, _ := app.currentPairingCode(); replacement != code {
+		if res, _ := app.checkPairingCode(replacement); res != pairingOK {
+			t.Fatalf("replacement code rejected: %v", res)
+		}
+	}
+}
+
 // Revoke-all and pause keep their DroidPod meaning without the app.
 func TestRevokeAllAndPause(t *testing.T) {
 	app := newApp(t.TempDir())

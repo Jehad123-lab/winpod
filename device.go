@@ -11,10 +11,12 @@ import (
 )
 
 const (
-	deviceGrantType = "urn:ietf:params:oauth:grant-type:device_code"
-	deviceTTL       = 10 * time.Minute
-	deviceInterval  = 5 * time.Second
-	maxDeviceGrants = 128
+	deviceGrantType       = "urn:ietf:params:oauth:grant-type:device_code"
+	deviceTTL             = 10 * time.Minute
+	deviceInterval        = 5 * time.Second
+	maxDeviceGrants       = 128
+	deviceStartsPerWindow = 3
+	deviceStartWindow     = time.Minute
 )
 
 // RFC 8628. Only the client sees the device code. The browser can
@@ -32,6 +34,22 @@ func (a *App) expireDevicesLocked(now time.Time) {
 			delete(a.devices, k)
 		}
 	}
+}
+
+// allowDeviceStartLocked is a small fixed-window limiter for new device
+// requests. At three starts per minute an attacker can keep at most about
+// thirty of the 128 slots occupied before earlier requests expire. The caller
+// holds a.mu.
+func (a *App) allowDeviceStartLocked(now time.Time) bool {
+	if a.deviceWindowStart.IsZero() || now.Before(a.deviceWindowStart) || now.Sub(a.deviceWindowStart) >= deviceStartWindow {
+		a.deviceWindowStart = now
+		a.deviceWindowCount = 0
+	}
+	if a.deviceWindowCount >= deviceStartsPerWindow {
+		return false
+	}
+	a.deviceWindowCount++
+	return true
 }
 
 func (a *App) handleDevice(w http.ResponseWriter, r *http.Request) {
@@ -80,6 +98,24 @@ func (a *App) handleDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	now := a.now()
 	a.expireDevicesLocked(now)
+	// The rate limiter is checked first because rejecting there has no side
+	// effects. The replacement deletion still happens before the count check:
+	// a retry is net-neutral on the table, so a client replacing its own
+	// pending request must not be turned away just because other requests fill
+	// it. Deleting only after the limiter means a rejected retry keeps its
+	// earlier request instead of losing it for nothing.
+	if !a.allowDeviceStartLocked(now) {
+		a.mu.Unlock()
+		oauthError(w, 429, "temporarily_unavailable", "Too many new device requests; try again later.")
+		return
+	}
+	// Retrying the flow replaces the client's earlier request instead of
+	// occupying another slot.
+	for key, grant := range a.devices {
+		if grant.clientID == id {
+			delete(a.devices, key)
+		}
+	}
 	if len(a.devices) >= maxDeviceGrants {
 		a.mu.Unlock()
 		oauthError(w, 429, "temporarily_unavailable", "Too many pending requests.")
@@ -164,14 +200,27 @@ func (a *App) handleVerify(w http.ResponseWriter, r *http.Request) {
 		renderConsent(w, 200, d)
 		return
 	}
+	// Validate the request before the pairing code is checked: approval
+	// consumes and rotates the code, and none of that should happen for a
+	// request that is already expired or decided.
+	a.mu.Lock()
+	g := a.devices[key]
+	valid := g != nil && !g.approved && !g.denied && a.now().Before(g.expires) && !a.isPaused()
+	a.mu.Unlock()
+	if !valid {
+		invalid()
+		return
+	}
+
 	deny := form.Get("deny") == "1"
 	if !deny && !a.approvePairing(w, d, form.Get("pairing_code")) {
 		return
 	}
 
-	// Approval can overlap expiry, revocation or another decision.
+	// The approval overlaps expiry, revocation or another decision, so the
+	// request state is checked again before marking it.
 	a.mu.Lock()
-	g := a.devices[key]
+	g = a.devices[key]
 	if g == nil || g.approved || g.denied || !a.now().Before(g.expires) || a.isPaused() {
 		a.mu.Unlock()
 		invalid()

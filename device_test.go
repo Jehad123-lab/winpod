@@ -2,12 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func deviceClient(t *testing.T, s *httptest.Server, method string) OAuthClient {
@@ -176,17 +178,23 @@ func TestDeviceRevokeDuringApproval(t *testing.T) {
 	deviceError(t, s, poll, "invalid_client")
 }
 
-func TestDeviceCapacityAndPruning(t *testing.T) {
+func TestDeviceStartRateLimitAndReplacement(t *testing.T) {
 	a, clock, s := newTestApp(t)
+	a.registrationsPerHour = maxUnlinkedClients + 10
 	legacy := registerClient(t, s, testRedirect)
 	deviceRequest(t, s, url.Values{"client_id": {legacy}}, 400)
 	c := deviceClient(t, s, "none")
 	f := url.Values{"client_id": {c.ClientID}}
-	for i := 0; i < maxDeviceGrants; i++ {
+	for i := 0; i < deviceStartsPerWindow; i++ {
 		deviceRequest(t, s, f, 200)
+		if len(a.devices) != 1 {
+			t.Fatalf("retry %d occupied %d device slots, want one replacement", i+1, len(a.devices))
+		}
 	}
 	deviceRequest(t, s, f, 429)
-	clock.t = clock.t.Add(deviceInterval)
+	clock.t = clock.t.Add(deviceStartWindow)
+	deviceRequest(t, s, f, 200)
+
 	for i := 0; i <= maxUnlinkedClients; i++ {
 		registerClient(t, s, testRedirect)
 	}
@@ -197,5 +205,47 @@ func TestDeviceCapacityAndPruning(t *testing.T) {
 	deviceRequest(t, s, f, 200)
 	if len(a.devices) != 1 {
 		t.Fatal("expired requests retained")
+	}
+}
+
+func TestDeviceGrantCapIsBackstop(t *testing.T) {
+	a, clock, s := newTestApp(t)
+	c := deviceClient(t, s, "none")
+	a.mu.Lock()
+	for i := 0; i < maxDeviceGrants; i++ {
+		a.devices[fmt.Sprintf("seed-%d", i)] = &deviceGrant{clientID: "seed", expires: clock.t.Add(time.Hour)}
+	}
+	a.mu.Unlock()
+	deviceRequest(t, s, url.Values{"client_id": {c.ClientID}}, 429)
+}
+
+// A retry replaces the client's own pending request, so it is net-neutral on
+// the table: even with every other slot occupied it must go through instead of
+// being counted as a new occupant.
+func TestDeviceRetryReplacesIntoFullTable(t *testing.T) {
+	a, clock, s := newTestApp(t)
+	c := deviceClient(t, s, "none")
+	f := url.Values{"client_id": {c.ClientID}}
+	deviceRequest(t, s, f, 200)
+	a.mu.Lock()
+	own := 0
+	for _, g := range a.devices {
+		if g.clientID == c.ClientID {
+			own++
+		}
+	}
+	if own != 1 {
+		t.Fatalf("own pending grants = %d, want 1", own)
+	}
+	for i := 0; i < maxDeviceGrants-1; i++ {
+		a.devices[fmt.Sprintf("seed-%d", i)] = &deviceGrant{clientID: "seed", expires: clock.t.Add(time.Hour)}
+	}
+	a.mu.Unlock()
+	if len(a.devices) != maxDeviceGrants {
+		t.Fatalf("seeded table = %d, want %d", len(a.devices), maxDeviceGrants)
+	}
+	deviceRequest(t, s, f, 200)
+	if len(a.devices) != maxDeviceGrants {
+		t.Fatalf("table after replacement = %d, want unchanged %d", len(a.devices), maxDeviceGrants)
 	}
 }

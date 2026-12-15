@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"time"
@@ -76,18 +77,52 @@ func (a *App) handleServerMetadata(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// allowRegisterLocked enforces the global dynamic-registration rate limit.
+// The limiter is deliberately not per remote address: behind Funnel the server
+// cannot see a useful client address, and the resource being protected is the
+// synchronized state-file write performed for each accepted registration.
+// The caller holds a.mu.
+func (a *App) allowRegisterLocked(now time.Time) bool {
+	if a.registerWindowStart.IsZero() || now.Before(a.registerWindowStart) || now.Sub(a.registerWindowStart) >= time.Hour {
+		a.registerWindowStart = now
+		a.registerWindowCount = 0
+	}
+	limit := a.registrationsPerHour
+	if limit <= 0 {
+		limit = defaultRegistrationsPerHour
+	}
+	if a.registerWindowCount >= limit {
+		return false
+	}
+	a.registerWindowCount++
+	return true
+}
+
 // handleRegister is dynamic client registration (RFC 7591). Anyone can call
 // it, so a registration is worth nothing until it is paired, and unpaired
 // ones are capped.
 func (a *App) handleRegister(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method_not_allowed"})
 		return
 	}
+	raw, err := readBody(w, r, maxRegisterBody, a.bodyTimeout)
+	if err != nil {
+		writeJSON(w, bodyErrorStatus(err), map[string]any{"error": "invalid_request", "error_description": "registration body must be one JSON object"})
+		return
+	}
 	var body map[string]any
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRegisterBody)).Decode(&body)
-	if body == nil {
-		body = map[string]any{}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&body); err != nil || body == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "registration body must be one JSON object"})
+		return
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "registration body must be one JSON object"})
+		return
 	}
 	clientID := "client_" + randomB64(12)
 	authMethod, _ := body["token_endpoint_auth_method"].(string)
@@ -152,6 +187,11 @@ func (a *App) handleRegister(w http.ResponseWriter, r *http.Request) {
 		rec.ClientSecretHash = tokenHash(clientSecret)
 	}
 	a.mu.Lock()
+	if !a.allowRegisterLocked(a.now()) {
+		a.mu.Unlock()
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "temporarily_unavailable", "error_description": "too many client registrations; try again later"})
+		return
+	}
 	a.state.Clients[clientID] = rec
 	pruned := a.pruneUnlinkedLocked(clientID)
 	_ = a.saveStateLocked()
